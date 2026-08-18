@@ -16,6 +16,11 @@
 
   PATH is set explicitly because launchd hands a job only the system
   directories, where neither codex nor claude (the default providers) is found.
+
+  FEEDIQ_LOG_CONSOLE=0 keeps the bridge from echoing its own log lines to
+  stdout: launchd redirects stdout and stderr to a file of its own, and a
+  duplicated stream there would also be a second place for anything printed at
+  startup to land. The bridge writes bridge.log itself, redacted, at 0600.
 -->
 <plist version="1.0">
 <dict>
@@ -34,6 +39,8 @@
   <dict>
     <key>PATH</key>
     <string>{{PATH}}</string>
+    <key>FEEDIQ_LOG_CONSOLE</key>
+    <string>0</string>
   </dict>
   <key>RunAtLoad</key>
   <true/>
@@ -42,8 +49,8 @@
   <key>ProcessType</key>
   <string>Background</string>
   <key>StandardOutPath</key>
-  <string>{{LOG_PATH}}</string>
+  <string>{{LAUNCHD_LOG_PATH}}</string>
   <key>StandardErrorPath</key>
-  <string>{{LOG_PATH}}</string>
+  <string>{{LAUNCHD_LOG_PATH}}</string>
 </dict>
 </plist>

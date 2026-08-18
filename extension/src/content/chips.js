@@ -261,6 +261,24 @@ export function chipView(rec, prefs) {
   }
 }
 
+/** Marks a YouTube element whose inline `position` FeedIQ set, so it can be
+ *  reverted. The only style we ever write outside our own `.fiq-*` nodes. */
+export const HOST_POSITION_ATTR = 'data-fiq-pos';
+
+/**
+ * Undo the inline `position` {@link attachChip} set on a YouTube element.
+ * @param {?Element} host
+ * @returns {boolean} true when something was reverted
+ */
+export function releaseHostPosition(host) {
+  if (!host || typeof host.getAttribute !== 'function') return false;
+  if (host.getAttribute(HOST_POSITION_ATTR) === null) return false;
+  host.removeAttribute(HOST_POSITION_ATTR);
+  // Removing the inline declaration restores the computed `static` it had.
+  if (host.style) host.style.position = '';
+  return true;
+}
+
 /**
  * Create a chip on a tile.
  * @param {Element} tile
@@ -272,7 +290,13 @@ export function chipView(rec, prefs) {
 export function attachChip(tile, id, handlers) {
   const host = tile.querySelector(
     'ytd-thumbnail, [class*="content-image"], a[href*="/watch"]') || tile;
-  if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
+  // The chip is absolutely positioned, so its host needs a containing block.
+  // The inline style is MARKED so teardown can put YouTube's DOM back exactly
+  // as it was: turning the extension off must leave no trace behind.
+  if (getComputedStyle(host).position === 'static') {
+    host.style.position = 'relative';
+    host.setAttribute(HOST_POSITION_ATTR, '1');
+  }
   const wrap = document.createElement('div');
   wrap.className = 'fiq-wrap';
   const chip = document.createElement('div');
@@ -352,6 +376,9 @@ export function detachChip(tile, chip, id, chipsById) {
   const set = id ? chipsById.get(id) : null;
   if (set) set.delete(chip);
   const wrap = chip.closest('.fiq-wrap') || chip;
+  // Read the host before detaching: `remove()` clears parentElement.
+  const host = wrap.parentElement;
   wrap.remove();
+  releaseHostPosition(host);
   if (tile) delete tile.dataset.fiqSeen;
 }

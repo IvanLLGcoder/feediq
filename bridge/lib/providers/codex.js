@@ -19,7 +19,7 @@ import { rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { redactSecrets } from '../security.js';
 import {
-  buildChildEnv, makeScratchDir, resolveBinary, runChild,
+  assertArgSafe, buildChildEnv, makeScratchDir, resolveBinary, runChild,
 } from './index.js';
 
 const MCP_COOLDOWN_MS = 5 * 60 * 1000;
@@ -202,7 +202,7 @@ export function createCodexProvider({ settings, log }) {
           '-c', 'mcp_servers={}',
           '-c', `model_reasoning_effort=${effort}`,
           '-c', 'notify=[]',
-          '-m', model,
+          '-m', assertArgSafe(model, 'codex model id'),
         ];
         if (webSearch) argv.push('-c', 'web_search=live');
         if (schema) {

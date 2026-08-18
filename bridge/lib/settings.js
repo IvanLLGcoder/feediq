@@ -4,7 +4,11 @@
 // Changing a provider's base URL clears that provider's key (a key is never
 // sent anywhere but the URL it was entered for).
 
-import { KEYED_PROVIDERS } from './keys.js';
+import { DEFAULT_BASE_URLS, KEYED_PROVIDERS } from './keys.js';
+
+// Re-exported from keys.js, which owns it: a provider's canonical endpoint is
+// what an environment key is bound to, and there must be exactly one copy.
+export { DEFAULT_BASE_URLS };
 
 /** Selectable providers. `fireworks` is an openai-compat preset. */
 export const PROVIDERS = Object.freeze([
@@ -23,14 +27,12 @@ export const DEFAULT_MODELS = Object.freeze({
   'openai-compat': '',
 });
 
-export const DEFAULT_BASE_URLS = Object.freeze({
-  anthropic: 'https://api.anthropic.com',
-  fireworks: 'https://api.fireworks.ai/inference/v1',
-  'openai-compat': '',
-});
-
 const META_KEY = 'settingsV1';
-const MODEL_RE = /^[A-Za-z0-9._:\/-]{1,120}$/;
+// The model id is the one attacker-reachable element of a CLI child's argv
+// (`--model <id>` / `-m <id>`), so it must not be option-shaped: a leading `-`
+// is re-parsed as a flag by yargs-style parsers. Anchoring the first character
+// to alphanumeric is a strict subset of SPEC's charset.
+const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,119}$/;
 const BASE_URL_RE = /^https:\/\/[a-z0-9.-]+(:\d+)?(\/[\w./-]*)?$/i;
 const INSECURE_BASE_URL_RE = /^https?:\/\/[a-z0-9.-]+(:\d+)?(\/[\w./-]*)?$/i;
 const LOOPBACK_RE = /^(127\.\d+\.\d+\.\d+|localhost|\[::1\]|::1|0\.0\.0\.0)$/i;

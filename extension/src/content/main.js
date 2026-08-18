@@ -19,7 +19,7 @@
 
 import { TIMEOUTS } from '../shared/constants.js';
 import { ERR, ROUTES } from '../shared/messages.js';
-import { bridgePost } from '../shared/bridge-client.js';
+import { bridgeErrorText, bridgePost, isPermanentBridgeError } from '../shared/bridge-client.js';
 import { DEFAULT_PREFS, getPrefs, onPrefsChanged } from '../shared/prefs.js';
 import { fetchTranscript } from '../yt/transcript.js';
 import * as chips from './chips.js';
@@ -47,6 +47,10 @@ const MAX_PROBE_IDS = 100;
 /** Both backoffs: 2 s, doubling, capped at 30 s. */
 const BACKOFF_START_MS = 2000;
 const BACKOFF_MAX_MS = 30000;
+
+/** Ceiling on a server-supplied `retryAfter`, so a bogus value cannot park a
+ *  tile forever. The bridge's own new-grade window is 5 min. */
+const MAX_RETRY_AFTER_MS = 10 * 60 * 1000;
 
 /** ERR.INTERRUPTED re-poll: the bridge's in-flight dedup means the grade lands. */
 const REPOLL_ATTEMPTS = 5;
@@ -112,17 +116,28 @@ let ytTail = Promise.resolve();
 
 /**
  * Fetch a transcript through the local YouTube chain.
+ *
+ * The SEGMENTS are kept, not just the text: the bridge's duration fallback
+ * chain derives a video's length from the last segment timestamp, and without
+ * it every watch-page grade would lose the words/min evidence the rubric is
+ * calibrated on.
  * @param {string} videoId
- * @returns {Promise<?string>} plain text, or null when the video has no captions
+ * @returns {Promise<?{text: string, segments: {t: number, text: string}[]}>}
+ *   null when the video has no captions
  */
 function fetchTranscriptQueued(videoId) {
   const run = ytTail.then(async () => {
     const result = await fetchTranscript(videoId);
-    return (result && result.text) || null;
+    if (!result || !result.text) return null;
+    return { text: result.text, segments: Array.isArray(result.segments) ? result.segments : [] };
   });
   ytTail = run.then(() => {}, () => {});
   return run;
 }
+
+/** Text-only view of {@link fetchTranscriptQueued}, for the Discuss button. */
+const fetchTranscriptText = (videoId) =>
+  fetchTranscriptQueued(videoId).then((result) => (result && result.text) || null);
 
 // ---------------------------------------------------------------- records ---
 
@@ -140,6 +155,7 @@ function ensureRecord(info) {
       grade: null,
       userScores: null,
       transcript: null,
+      transcriptSegments: null,
       transcriptAvailable: false,
       probed: false,
       allowAuto: false,
@@ -227,13 +243,21 @@ async function flushProbe() {
     const res = await bridgePost(ROUTES.GRADES, { ids }, { timeoutMs: TIMEOUTS.grades });
     const grades = (res && res.grades) || {};
     for (const id of ids) applyProbe(id, grades[id]);
-  } catch {
-    // Transport failure: the ids keep their auto-grade budget and retry with
-    // their own backoff while a live consumer still wants them.
+  } catch (err) {
+    // A 4xx is the bridge answering "no": an unpaired bridge 401s every probe,
+    // and retrying it every 30 s forever would leave the whole feed showing a
+    // ✨ that silently does nothing. Only transport failures back off.
+    const permanent = isPermanentBridgeError(err);
     for (const id of ids) {
       const rec = videos.get(id);
       if (!rec) continue;
       rec.probePending = false;
+      if (permanent) {
+        finish(id, { status: 'error', error: bridgeErrorText(err) });
+        continue;
+      }
+      // Transport failure: the ids keep their auto-grade budget and retry with
+      // their own backoff while a live consumer still wants them.
       finish(id, { status: 'idle' });
       scheduleProbeRetry(id);
     }
@@ -352,8 +376,10 @@ async function workLoop() {
       // rather than spending a YouTube call on it.
       if (!rec.transcriptAvailable && transcript == null) {
         finish(id, { status: 'fetching' });
-        transcript = await fetchTranscriptQueued(id);
+        const fetched = await fetchTranscriptQueued(id);
+        transcript = (fetched && fetched.text) || null;
         rec.transcript = transcript;
+        rec.transcriptSegments = (fetched && fetched.segments) || null;
         if (!liveConsumer(id)) {
           finish(id, { status: 'idle' });
           continue;
@@ -393,7 +419,14 @@ function fireGrade(id, transcript) {
     priority: rec.priority === 'interactive' ? 'interactive' : 'background',
   };
   if (rec.info.durationSec != null) body.durationSec = rec.info.durationSec;
-  if (transcript != null) body.transcript = { text: transcript };
+  if (transcript != null) {
+    body.transcript = { text: transcript };
+    // Segments carry the timestamps the bridge's duration fallback needs when
+    // the tile/watch page could not report a duration.
+    if (rec.transcriptSegments && rec.transcriptSegments.length) {
+      body.transcript.segments = rec.transcriptSegments;
+    }
+  }
   rec.gradeRequest = body;
   rec.promotionSent = false;
   bridgePost(ROUTES.GRADE, body, { timeoutMs: TIMEOUTS.grade }).then(
@@ -440,10 +473,13 @@ function onGradeError(id, err) {
     const retryAfter = Number(err && err.body && err.body.retryAfter);
     if (err.status === 429 && Number.isFinite(retryAfter) && retryAfter > 0) {
       finish(id, { status: 'idle' });
-      scheduleGradeRetry(id, Math.min(retryAfter * 1000, BACKOFF_MAX_MS));
+      // HONOUR the server's window. Truncating it to the 30 s backoff cap would
+      // retry ~10 times inside a single 5-minute rate-limit window, per tile.
+      scheduleGradeRetry(id, Math.min(
+        Math.max(retryAfter * 1000, BACKOFF_START_MS), MAX_RETRY_AFTER_MS));
       return;
     }
-    finish(id, { status: 'error', error: String((err && err.message) || 'bridge error') });
+    finish(id, { status: 'error', error: bridgeErrorText(err) });
     return;
   }
   // UNREACHABLE / TIMEOUT: transient, keep the tile clickable and retry.
@@ -555,7 +591,11 @@ const chipHandlers = {
       case 'error':
         rec.error = null;
         rec.status = 'idle';
-        enqueue(id, 'interactive');
+        rec.wantsInteractive = true;
+        // A probe that failed never reached the cache: re-probe rather than
+        // spending a YouTube transcript call the bridge may not even need.
+        if (!rec.probed) queueProbe(id);
+        else enqueue(id, 'interactive');
         break;
       case 'done':
         if (isRatePopoverFor(chip)) closeRatePopover();
@@ -659,7 +699,7 @@ const panel = createWatchPanel({
     if (!rec.probed) queueProbe(id);
     else enqueue(id, 'interactive');
   },
-  fetchTranscriptQueued,
+  fetchTranscriptQueued: fetchTranscriptText,
   rememberTranscript: (id, text) => {
     const rec = videos.get(id);
     if (rec) rec.transcript = text;

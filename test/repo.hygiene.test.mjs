@@ -5,6 +5,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +15,7 @@ import {
 } from './helpers/banned.mjs';
 import { deepMerge, manifestPaths, parseArgs } from '../tools/build.mjs';
 import { DEFAULT_BRIDGE_PORT } from '../extension/src/shared/constants.js';
+import { PINNED_CHROME_ORIGIN } from '../bridge/lib/security.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -210,6 +212,23 @@ test('the merged manifests match the pinned skeleton', () => {
   assert.deepEqual(
     firefox.browser_specific_settings.gecko.data_collection_permissions.required, ['none']);
   assert.equal(firefox.key, undefined, 'the Chrome id key must not ship to AMO');
+});
+
+test('the bridge allowlists exactly the id the shipped Chrome manifest key produces', () => {
+  // Rotating the "key" silently changes the extension id. Without this the
+  // build stays green while the bridge 403s every request from it (and keeps a
+  // stale third-party id blessed), so the id is DERIVED here rather than
+  // trusted: SHA-256 of the SPKI DER, first 16 bytes, each hex nibble a-p.
+  const { key } = readJson('extension', 'manifest.chrome.json');
+  assert.ok(typeof key === 'string' && key.length > 100, 'manifest.chrome.json has no "key"');
+  const digest = createHash('sha256').update(Buffer.from(key, 'base64')).digest('hex').slice(0, 32);
+  const id = [...digest].map((c) => String.fromCharCode(97 + parseInt(c, 16))).join('');
+  assert.match(id, /^[a-p]{32}$/);
+
+  assert.equal(PINNED_CHROME_ORIGIN, `chrome-extension://${id}`,
+    'bridge/lib/security.js allowlists a different id than manifest.chrome.json produces');
+  const note = readFileSync(path.join(ROOT, 'extension', 'CHROME_EXTENSION_ID.txt'), 'utf8');
+  assert.ok(note.includes(id), 'extension/CHROME_EXTENSION_ID.txt names a different id');
 });
 
 test('every path a manifest references exists as a source or a generated asset', () => {

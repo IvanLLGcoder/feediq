@@ -58,24 +58,37 @@ export function slotLimiter(max) {
  * @param {{max: number, windowMs: number, now?: () => number}} options
  */
 export function rollingWindow({ max, windowMs, now = Date.now }) {
-  /** @type {number[]} */
+  /** @type {{at: number, id: number}[]} */
   let hits = [];
-  const prune = (t) => { hits = hits.filter((at) => t - at < windowMs); };
+  const prune = (t) => { hits = hits.filter((hit) => t - hit.at < windowMs); };
+  let seq = 0;
   return {
-    /** @returns {{ok: true}|{ok: false, retryAfter: number}} retryAfter in seconds */
+    /**
+     * Take one slot. The granted result carries its OWN release, which drops
+     * exactly the entry it took — a bare `hits.pop()` would drop whichever
+     * concurrent caller happened to take last.
+     * @returns {{ok: true, release: () => void}|{ok: false, retryAfter: number}}
+     *   retryAfter in seconds
+     */
     take() {
       const t = now();
       prune(t);
       if (hits.length < max) {
-        hits.push(t);
-        return { ok: true };
+        const entry = { at: t, id: (seq += 1) };
+        hits.push(entry);
+        let released = false;
+        return {
+          ok: true,
+          release() {
+            if (released) return;
+            released = true;
+            const at = hits.findIndex((candidate) => candidate.id === entry.id);
+            if (at >= 0) hits.splice(at, 1);
+          },
+        };
       }
-      const retryAfter = Math.max(1, Math.ceil((windowMs - (t - hits[0])) / 1000));
+      const retryAfter = Math.max(1, Math.ceil((windowMs - (t - hits[0].at)) / 1000));
       return { ok: false, retryAfter };
-    },
-    /** Give a slot back when the work never started. */
-    release() {
-      hits.pop();
     },
     count() {
       prune(now());

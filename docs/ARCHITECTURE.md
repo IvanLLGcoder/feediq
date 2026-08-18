@@ -89,7 +89,9 @@ privilege split below meaningful.
 
 Data directory (`~/Library/Application Support/feediq/` on macOS, otherwise
 `$XDG_DATA_HOME/feediq` or `~/.local/share/feediq`) holds `feediq.db`,
-`profile.md`, `llm-keys.json`, `pairing-token` and `bridge.log`. The directory
+`profile.md`, `llm-keys.json`, `pairing-token`, `bridge.log` and — under the
+installed LaunchAgent — `launchd.log`, which is where launchd's own capture of
+stdout/stderr goes so it never mixes into the redacted `bridge.log`. The directory
 is 0700 and every file in it — including SQLite's `-wal`/`-shm` — is 0600,
 re-`chmod`ed after each write because a mode argument only applies on create.
 
@@ -283,7 +285,9 @@ re-grade cheap — the expensive, rate-limited YouTube call does not repeat.
 ## Security model
 
 **Pairing.** On first run the bridge writes 32 random bytes (hex) to
-`pairing-token` (0600) and prints them with copy instructions. Every route
+`pairing-token` (0600) and prints them with copy instructions — to an
+interactive terminal only, so a redirected stdout (the LaunchAgent's) can never
+turn the token into a log line. Every route
 except `GET /health` requires `X-FeedIQ-Token`, compared in constant time.
 `/health` without a token answers only `{ok, version, paired: false}`; with a
 valid token it adds provider, model, `providerReady`, an optional `reason`, and
@@ -331,7 +335,10 @@ allowed; both throw loudly rather than degrading.
 in the LaunchAgent plist (0644 and backed up), never in a log line or an error
 body. The UI sees only `{set, source, fingerprint}` — a SHA-256 prefix — and no
 part of a key is ever redisplayed. Each key is bound to the base URL it was
-saved for; changing that provider's base URL clears the key.
+saved for; changing that provider's base URL clears the key. An environment key
+has no saved binding, so it is treated as bound to the provider's canonical
+endpoint and is simply unavailable anywhere else — otherwise a `POST /settings`
+base-URL change would redirect a live credential to an arbitrary host.
 
 **Redaction.** `redactSecrets` strips every stored key for every provider (not
 just the active one), every `*_API_KEY` in `process.env`, the pairing token, and

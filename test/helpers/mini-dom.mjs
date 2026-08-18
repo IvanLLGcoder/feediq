@@ -51,6 +51,8 @@ export class Element {
     this.isConnected = true;
     /** @type {Record<string, string>} */
     this.dataset = {};
+    /** Inline style, as the helpers use it: plain string properties. */
+    this.style = /** @type {Record<string, string>} */ ({});
     for (const [name, value] of Object.entries(attrs)) this.setAttribute(name, value);
     for (const child of children) this.append(child);
   }
@@ -86,6 +88,15 @@ export class Element {
   /** @param {string} name @returns {?string} */
   getAttribute(name) {
     return Object.hasOwn(this.attrs, name) ? this.attrs[name] : null;
+  }
+
+  /** @param {string} name */
+  removeAttribute(name) {
+    delete this.attrs[name];
+    if (name.startsWith('data-')) {
+      const key = name.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+      delete this.dataset[key];
+    }
   }
 
   get textContent() {

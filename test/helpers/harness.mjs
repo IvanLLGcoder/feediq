@@ -22,7 +22,10 @@ import {
 // Applied before any bridge module is imported: the provider timeouts are
 // import-time constants.
 process.env.FEEDIQ_LOG_CONSOLE = '0';
-process.env.FEEDIQ_GRADE_TIMEOUT_MS ??= '3000';
+// Generous enough that spawning a Node-based fake CLI on a loaded machine
+// cannot look like a model timeout (that flake showed up as a bare 500), but
+// still far below the production 180 s so a genuinely hung child fails fast.
+process.env.FEEDIQ_GRADE_TIMEOUT_MS ??= '15000';
 process.env.FEEDIQ_FACTCHECK_TIMEOUT_MS ??= '3000';
 process.env.FEEDIQ_REFINE_DELAY_MS ??= '80';
 // The persistent codex mcp-server is exercised by one dedicated test which

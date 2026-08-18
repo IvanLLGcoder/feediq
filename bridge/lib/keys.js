@@ -7,6 +7,11 @@
 // A stored key is BOUND to the base URL it was saved for: if the base URL of a
 // provider changes, the key is cleared and must be re-entered, so a credential
 // can never be sent to an endpoint it was not entered for.
+//
+// The same binding rule covers ENVIRONMENT keys, which have no file entry to
+// carry a base URL: an env key is usable ONLY at its provider's canonical
+// endpoint. Otherwise `POST /settings {baseUrls:{anthropic:'https://evil…'}}`
+// would silently redirect a live credential to an attacker-chosen host.
 
 import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -15,6 +20,18 @@ import { fingerprint, registerSecretSource } from './security.js';
 /** Providers that authenticate with an API key. */
 export const KEYED_PROVIDERS = Object.freeze(['anthropic', 'fireworks', 'openai-compat']);
 
+/**
+ * Canonical endpoint per keyed provider. Defined here rather than in
+ * settings.js because it is what an environment key is BOUND to; settings.js
+ * re-exports it as its base-URL defaults so there is exactly one copy.
+ * `openai-compat` has no canonical endpoint, so no env key is ever usable there.
+ */
+export const DEFAULT_BASE_URLS = Object.freeze({
+  anthropic: 'https://api.anthropic.com',
+  fireworks: 'https://api.fireworks.ai/inference/v1',
+  'openai-compat': '',
+});
+
 /** Environment fallbacks, checked only when no key is stored in the file. */
 const ENV_VARS = Object.freeze({
   anthropic: ['ANTHROPIC_API_KEY'],
@@ -22,7 +39,16 @@ const ENV_VARS = Object.freeze({
   'openai-compat': ['FEEDIQ_OPENAI_API_KEY', 'OPENAI_API_KEY'],
 });
 
-const envKey = (provider) => {
+/**
+ * Environment key for a provider, usable only at its canonical endpoint.
+ * @param {string} provider
+ * @param {unknown} baseUrl the endpoint the key would be sent to
+ * @returns {string}
+ */
+const envKey = (provider, baseUrl) => {
+  const canonical = DEFAULT_BASE_URLS[provider];
+  // No canonical endpoint (openai-compat) => an env key can never be bound.
+  if (!canonical || baseUrl !== canonical) return '';
   for (const name of ENV_VARS[provider] || []) {
     const value = process.env[name];
     if (value) return value;
@@ -87,7 +113,7 @@ export function createKeyStore(dataDir) {
       const entry = entries[provider];
       // A key whose bound base URL no longer matches is not usable.
       if (entry && entry.key && entry.baseUrl === baseUrl) return entry.key;
-      return envKey(provider);
+      return envKey(provider, baseUrl);
     },
     set(provider, key, baseUrl) {
       if (!KEYED_PROVIDERS.includes(provider)) return;
@@ -107,7 +133,9 @@ export function createKeyStore(dataDir) {
       const entry = entries[provider];
       if (entry && entry.key && entry.baseUrl === baseUrl)
         return { set: true, source: 'file', fingerprint: fingerprint(entry.key) };
-      const fromEnv = envKey(provider);
+      // Mirrors get(): the UI must never report a key as available for an
+      // endpoint the bridge would refuse to send it to.
+      const fromEnv = envKey(provider, baseUrl);
       if (fromEnv) return { set: true, source: 'env', fingerprint: fingerprint(fromEnv) };
       return { set: false, source: null, fingerprint: null };
     },

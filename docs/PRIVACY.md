@@ -25,7 +25,8 @@ Everything lives in one 0700 directory —
 | `profile.md` | the learned description of your bar, refined from your ratings |
 | `llm-keys.json` | API keys, one per provider, each bound to its base URL |
 | `pairing-token` | the local authenticator the extension sends to the bridge |
-| `bridge.log` | video ids, durations, timings, errors |
+| `bridge.log` | video ids, durations, timings, errors (redacted, never key material) |
+| `launchd.log` | whatever the LaunchAgent's process wrote to stdout/stderr |
 
 The extension's own `storage.local` holds preferences and the pairing token
 only. **API keys never touch extension storage**, and they are never written to
@@ -83,6 +84,13 @@ Every log line and every error body — 400s included — passes through
 `redactSecrets`, which strips every stored key for every configured provider,
 every `*_API_KEY` in the environment, the pairing token, and anything matching
 the `sk-ant-` / `sk-` / `fw_` key shapes.
+
+The pairing token itself is printed only to an interactive terminal, and only
+on the run that mints it. Under the installed LaunchAgent — where stdout is a
+file — it is never printed at all: launchd's own capture goes to a separate
+`launchd.log`, the agent runs with `FEEDIQ_LOG_CONSOLE=0`, and the token is read
+from `pairing-token` (0600). No log file you might attach to a bug report has
+ever held it.
 
 ## Deleting things
 

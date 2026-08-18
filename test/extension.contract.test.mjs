@@ -132,6 +132,32 @@ test('a route outside the closed enum is rejected before any I/O', async () => {
   });
 });
 
+test('a route with anything appended is not an enum member', async () => {
+  await withWiring({}, async () => {
+    const channel = rawPort();
+    // The URL is built from the VALIDATED value, so nothing may be smuggled
+    // along on the route string — enum membership is exact, not "starts with".
+    for (const route of ['/grades?x=1', '/grades#frag', '/grades/', ' /grades', '/GRADES']) {
+      const reply = await channel.ask(`r-${route}`, route, 'POST', { ids: [] });
+      assert.equal(reply.ok, false, `accepted the non-member route ${JSON.stringify(route)}`);
+      assert.match(reply.error, /route not allowed/);
+    }
+  });
+});
+
+test('the MAIN-world fetch escape hatch is off in a default build', async () => {
+  // The flag gates the CAPABILITY, not just the caller: an isolated-world bug
+  // must not be able to run an authenticated fetch inside the page's own world.
+  const { MAIN_WORLD_FETCH_MSG, mainWorldEnabled } =
+    await import('../extension/src/yt/transcript.js');
+  assert.equal(mainWorldEnabled(), false, 'the default build must not enable it');
+  const reply = await background.handleMessage(
+    { type: MAIN_WORLD_FETCH_MSG, url: 'https://www.youtube.com/youtubei/v1/get_panel' },
+    CONTENT_SENDER,
+  );
+  assert.deepEqual(reply, { ok: false, error: 'main-world fetch disabled' });
+});
+
 test('a content-script sender may not use SETTINGS or HEALTH', async () => {
   await withWiring({ sender: CONTENT_SENDER }, async () => {
     const channel = rawPort();

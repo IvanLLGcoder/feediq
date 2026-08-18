@@ -14,7 +14,7 @@
 
 import { DEFAULT_BRIDGE_PORT, TIMEOUTS } from '../shared/constants.js';
 import { ERR, MSG, PORT_NAME, ROUTES } from '../shared/messages.js';
-import { MAIN_WORLD_FETCH_MSG } from '../yt/transcript.js';
+import { MAIN_WORLD_FETCH_MSG, mainWorldEnabled } from '../yt/transcript.js';
 
 /** Resolved lazily so tests can install a stubbed runtime after import. */
 const api = () => globalThis.browser ?? globalThis.chrome;
@@ -83,7 +83,10 @@ async function readBridgeConfig() {
  */
 function checkRoute(route, sender) {
   const raw = typeof route === 'string' ? route : '';
-  const path = raw.split('?')[0];
+  // EXACT membership of the closed enum, not "starts with a member": the
+  // validated value is what builds the URL, so there is nothing left for a
+  // query string or a fragment to smuggle past the check.
+  const path = raw;
   if (!ROUTE_PATHS.has(path)) return { ok: false, error: `route not allowed: ${raw}` };
 
   // Content scripts always have sender.tab; extension pages never do.
@@ -121,8 +124,10 @@ function isExtensionPageSender(sender) {
  */
 async function doRequest(path, frame, state) {
   const { port, token } = await readBridgeConfig();
-  // Never string concatenation: the route is a closed-enum path.
-  const url = new URL(frame.route, `http://127.0.0.1:${port}`);
+  // Built from the VALIDATED enum member, never from the caller's string, and
+  // never by concatenation. Query parameters are added below, through
+  // searchParams, so they cannot influence the path.
+  const url = new URL(path, `http://127.0.0.1:${port}`);
   const method = frame.method === 'GET' ? 'GET' : 'POST';
 
   if (method === 'GET' && frame.body && typeof frame.body === 'object') {
@@ -337,6 +342,9 @@ export async function handleMessage(msg, sender) {
     case MSG.YT_SLOT:
       return { ok: true, at: await grantYtSlot() };
     case MAIN_WORLD_FETCH_MSG:
+      // Gated on the SAME build constant as the caller: a capability that is
+      // documented as off by default must not be reachable in a default build.
+      if (!mainWorldEnabled()) return { ok: false, error: 'main-world fetch disabled' };
       return mainWorldFetch(msg, sender);
     default:
       return { ok: false, error: `unknown message: ${String(type)}` };

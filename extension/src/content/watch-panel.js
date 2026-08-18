@@ -17,7 +17,7 @@
  */
 
 import { TIMEOUTS } from '../shared/constants.js';
-import { ROUTES } from '../shared/messages.js';
+import { ERR, ROUTES } from '../shared/messages.js';
 import { bridgeGet, bridgePost } from '../shared/bridge-client.js';
 import {
   AXES, CAPS, cleanText, clampScore, hasUserScores, modelComposite, overlayComposite, round1,
@@ -31,6 +31,18 @@ export const DESCRIPTION_SELECTOR = 'ytd-watch-metadata #description-inline-expa
 
 /** Closed enum of fact-check assessments; anything else is treated as unverified. */
 export const ASSESSMENTS = ['false', 'misleading', 'questionable', 'unverified'];
+
+/* A fact-check can outlive the background worker: Chrome caps a service-worker
+ * request at ~5 min and the keepalive ticker cannot extend that, while the
+ * bridge's own budget is 9 min. The port then dies (ERR.INTERRUPTED) even
+ * though the bridge finishes and caches the answer — so the panel re-asks
+ * instead of reporting a failure. A re-issued POST joins the bridge's in-flight
+ * fact-check (or returns the cached row instantly); it never starts a second. */
+const FACTCHECK_REPOLL_ATTEMPTS = 5;
+const FACTCHECK_REPOLL_SPACING_MS = 3000;
+
+/** @param {number} ms */
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * Map an untrusted assessment string onto the enum.
@@ -421,8 +433,7 @@ export function createWatchPanel(deps) {
     spinner.textContent = '↻';
     st.factEl.appendChild(spinner);
     try {
-      const res = await bridgePost(ROUTES.FACTCHECK, { videoId: id },
-        { timeoutMs: TIMEOUTS.factcheck });
+      const res = await requestFactcheck(id, () => !!st && st.id === id);
       if (!st || st.id !== id) return;
       renderFactCheck(st.factEl, res);
     } catch (err) {
@@ -438,6 +449,34 @@ export function createWatchPanel(deps) {
   }
 
   return { sync, mount, teardown, currentId, applyRecord };
+}
+
+/**
+ * POST /factcheck, treating a mid-request port disconnect as "not an error":
+ * the bridge kept working, so re-ask until it answers or the panel moves on.
+ * `post`/`wait` are injectable so I6 can drive the recovery without a browser.
+ * @param {string} id
+ * @param {() => boolean} stillWanted false once the viewer navigated away
+ * @param {{post?: (route: string, body: object, opts: object) => Promise<any>,
+ *          wait?: (ms: number) => Promise<void>}} [io]
+ * @returns {Promise<any>}
+ */
+export async function requestFactcheck(id, stillWanted = () => true, io = {}) {
+  const post = io.post || bridgePost;
+  const wait = io.wait || sleep;
+  let last = null;
+  for (let attempt = 0; attempt <= FACTCHECK_REPOLL_ATTEMPTS; attempt += 1) {
+    try {
+      return await post(ROUTES.FACTCHECK, { videoId: id }, { timeoutMs: TIMEOUTS.factcheck });
+    } catch (err) {
+      if (!err || err.code !== ERR.INTERRUPTED) throw err;
+      last = err;
+      if (!stillWanted()) throw err;
+      await wait(FACTCHECK_REPOLL_SPACING_MS);
+      if (!stillWanted()) throw err;
+    }
+  }
+  throw last;
 }
 
 /**

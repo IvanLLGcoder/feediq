@@ -42,9 +42,15 @@ export class TranscriptUnavailable extends Error {
  * Build-flag gate for the MAIN-world fetch fallback (off by default).
  * Written so it is safe both when the bundler `define`s the bare identifier
  * and when nothing defines it at all.
+ *
+ * Exported so the BACKGROUND gates its handler on the same constant: the
+ * escape hatch injects an arbitrary authenticated request into the page's own
+ * JS context, so the flag must switch off the capability, not merely its
+ * caller. With esbuild's `define` this folds to a constant and the handler is
+ * dead-code-eliminated in default builds.
  * @returns {boolean}
  */
-function mainWorldEnabled() {
+export function mainWorldEnabled() {
   // eslint-disable-next-line no-undef
   if (typeof FIQ_MAIN_WORLD_FETCH !== 'undefined') return !!FIQ_MAIN_WORLD_FETCH;
   return globalThis.FIQ_MAIN_WORLD_FETCH === true;

@@ -102,7 +102,9 @@ npm run build            # writes dist/chrome/ and dist/firefox/ (+ zips)
 npm run bridge           # 127.0.0.1:8490, data in ./data
 ```
 
-On first run it prints a pairing token — copy it. For an always-on bridge on
+On first run it prints a pairing token to the terminal — copy it. It is printed
+only to an interactive terminal, never into a log; if you piped the output, read
+it from `pairing-token` in the data directory instead. For an always-on bridge on
 macOS, `node bridge/install/install.mjs` copies the bridge into the app data
 directory and registers a LaunchAgent (`--dry-run` shows what it would do);
 Linux gets printed systemd-user instructions. `node bridge/install/uninstall.mjs`

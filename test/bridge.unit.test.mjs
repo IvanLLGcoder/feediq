@@ -388,13 +388,38 @@ test('slotLimiter holds the ceiling and promotes a queued job', async () => {
 test('rollingWindow reports how long until a slot frees up', () => {
   let now = 1000;
   const window = rollingWindow({ max: 2, windowMs: 10000, now: () => now });
-  assert.deepEqual(window.take(), { ok: true });
-  assert.deepEqual(window.take(), { ok: true });
+  assert.equal(window.take().ok, true);
+  assert.equal(window.take().ok, true);
   const blocked = window.take();
   assert.equal(blocked.ok, false);
   assert.equal(blocked.retryAfter, 10);
   now += 10001;
-  assert.deepEqual(window.take(), { ok: true });
+  assert.equal(window.take().ok, true);
+});
+
+test('a released slot is the one that took it, even out of order', () => {
+  let now = 1000;
+  const window = rollingWindow({ max: 3, windowMs: 10000, now: () => now });
+  const first = window.take();
+  now += 10;
+  const second = window.take();
+  now += 10;
+  const third = window.take();
+  assert.equal(window.count(), 3);
+  assert.equal(window.take().ok, false, 'the window is full');
+
+  // The OLDEST caller releases: a `hits.pop()` implementation would drop the
+  // newest entry instead and hand back a slot that is still in use.
+  first.release();
+  assert.equal(window.count(), 2);
+  first.release(); // idempotent: a double release must not free someone else
+  assert.equal(window.count(), 2);
+  assert.equal(window.take().ok, true, 'exactly one slot came back');
+  assert.equal(window.take().ok, false);
+
+  second.release();
+  third.release();
+  assert.equal(window.count(), 1);
 });
 
 // ---------------------------------------------------------------- profile ---

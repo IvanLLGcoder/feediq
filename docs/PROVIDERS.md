@@ -127,7 +127,11 @@ Two further rules:
 - **A key is bound to the base URL it was saved for.** Change a provider's base
   URL and that provider's key is cleared and must be re-entered. A credential is
   never sent to an endpoint it was not entered for, not even by accident during
-  a config edit.
+  a config edit. The same rule covers keys picked up from the environment
+  (`ANTHROPIC_API_KEY`, `FIREWORKS_API_KEY`, `FEEDIQ_OPENAI_API_KEY` /
+  `OPENAI_API_KEY`): they have no saved binding, so they are usable ONLY at the
+  provider's own canonical endpoint, and never for `openai-compat`, which has
+  none. Point a provider somewhere else and its environment key stops applying.
 - Keys are stored only in `llm-keys.json` (0600) in the data directory. Never in
   the database, extension storage, argv, the LaunchAgent plist, logs or error
   bodies. Log lines and error bodies pass through `redactSecrets`, which strips

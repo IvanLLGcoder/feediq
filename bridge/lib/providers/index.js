@@ -72,6 +72,23 @@ export function resolveBinary({ name, envVar, settingsPath = '' }) {
 }
 
 /**
+ * Guard for the one attacker-reachable element of a CLI child's argv: the
+ * settings-supplied model id, handed to `--model <id>` / `-m <id>`. An
+ * option-shaped value is promoted back into a flag by yargs-style parsers, so
+ * it must never reach a child. settings.js already rejects it at the door;
+ * this is the last line of defence for values written by an older build.
+ * @param {unknown} value
+ * @param {string} label
+ * @returns {string} the value, unchanged
+ */
+export function assertArgSafe(value, label) {
+  const text = String(value ?? '');
+  if (!text) throw new Error(`${label} must not be empty`);
+  if (text.startsWith('-')) throw new Error(`${label} must not start with "-"`);
+  return text;
+}
+
+/**
  * Minimal, explicitly constructed child environment. NEVER `...process.env`:
  * a sandboxed agent inherits whatever it is handed, including credentials.
  * @param {string} [passthrough] at most one provider-specific variable

@@ -12,7 +12,10 @@
  * wrong chip.
  */
 
-import { TILE_SELECTOR, cleanText, CAPS, detachChip, isLiveTile, tileVideoId, videoIdFromHref } from './chips.js';
+import {
+  TILE_SELECTOR, cleanText, CAPS, HOST_POSITION_ATTR, detachChip, isLiveTile,
+  releaseHostPosition, tileVideoId, videoIdFromHref,
+} from './chips.js';
 
 /** Home / subscriptions feed tiles. */
 export const FEED_TILE_SELECTOR = 'ytd-rich-item-renderer';
@@ -97,8 +100,45 @@ export function watchVideoId() {
 }
 
 /**
- * Title/channel of the open watch page, for grade requests and the interest
- * signal. Falls back to document.title, which YouTube updates on navigation.
+ * "PT1H2M3S" -> 3723. YouTube's watch-page microformat carries the canonical
+ * duration in this ISO-8601 form. Returns null for anything else: a guessed
+ * duration would poison the words-per-minute evidence.
+ * @param {?string} value
+ * @returns {?number}
+ */
+export function isoDurationToSec(value) {
+  const m = /^P(?:\d+D)?T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?$/
+    .exec(String(value || '').trim().toUpperCase());
+  if (!m || (m[1] === undefined && m[2] === undefined && m[3] === undefined)) return null;
+  const secs = (Number(m[1] || 0) * 3600) + (Number(m[2] || 0) * 60) + Number(m[3] || 0);
+  return Number.isFinite(secs) && secs > 0 ? Math.round(secs) : null;
+}
+
+/**
+ * Duration of the open watch page's video.
+ *
+ * The microformat `<meta itemprop="duration">` is preferred because it always
+ * describes the CANONICAL video; the `<video>` element is the fallback and is
+ * only trusted once its metadata has loaded (it reports the ad's length while
+ * one is playing, and NaN before that).
+ * @returns {?number}
+ */
+export function watchDurationSec() {
+  const meta = document.querySelector('meta[itemprop="duration"], meta[itemprop="videoDuration"]');
+  const fromMeta = meta && isoDurationToSec(meta.getAttribute('content'));
+  if (fromMeta) return fromMeta;
+  const video = document.querySelector('.html5-main-video, video');
+  const raw = video ? Number(video.duration) : NaN;
+  if (!Number.isFinite(raw) || raw <= 0) return null;
+  // An ad is playing over the real video: its duration is not this video's.
+  if (document.querySelector('.ad-showing, .ytp-ad-player-overlay')) return null;
+  return Math.round(raw);
+}
+
+/**
+ * Title/channel/duration of the open watch page, for grade requests and the
+ * interest signal. Falls back to document.title, which YouTube updates on
+ * navigation.
  * @returns {?{id: string, title: ?string, channel: ?string, durationSec: ?number}}
  */
 export function watchInfo() {
@@ -110,7 +150,7 @@ export function watchInfo() {
     id,
     title: cleanText(heading, CAPS.title) || null,
     channel: cleanText(textOf(document, WATCH_CHANNEL_SELECTOR), CAPS.channel) || null,
-    durationSec: null,
+    durationSec: watchDurationSec(),
   };
 }
 
@@ -214,6 +254,11 @@ export function scan(ctx) {
  */
 export function removeAllChips(chipsById) {
   for (const wrap of document.querySelectorAll('.fiq-wrap')) wrap.remove();
+  // The inline `position` we set on YouTube's own thumbnails goes back too:
+  // disabling the extension must leave the page exactly as YouTube rendered it.
+  for (const host of document.querySelectorAll(`[${HOST_POSITION_ATTR}]`)) {
+    releaseHostPosition(host);
+  }
   for (const tile of document.querySelectorAll('[data-fiq-seen]')) {
     delete tile.dataset.fiqSeen;
     tile.classList.remove('fiq-hidden');

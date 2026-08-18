@@ -9,7 +9,7 @@
 // flag is ever passed - the CLI's own defaults stay in force.
 
 import { redactSecrets } from '../security.js';
-import { resolveBinary, runChild } from './index.js';
+import { assertArgSafe, resolveBinary, runChild } from './index.js';
 
 /** The one provider variable a claude child may inherit. */
 const PASSTHROUGH_ENV = 'CLAUDE_CONFIG_DIR';
@@ -58,7 +58,7 @@ export function createClaudeProvider({ settings, log }) {
       const args = [
         '-p',
         '--output-format', 'json',
-        '--model', model,
+        '--model', assertArgSafe(model, 'claude model id'),
         // Empty allowlist = no tools. Quoted list form for the search case.
         '--allowedTools', webSearch ? 'WebSearch' : '',
       ];

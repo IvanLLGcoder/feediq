@@ -4,7 +4,9 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { connect } from 'node:net';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import {
@@ -12,6 +14,7 @@ import {
 } from './helpers/harness.mjs';
 import { SENTINELS } from './fixtures/cli-core.mjs';
 import { BANNED_CLI_FLAGS } from './helpers/banned.mjs';
+import { createKeyStore } from '../bridge/lib/keys.js';
 import { PINNED_CHROME_ORIGIN } from '../bridge/lib/security.js';
 
 const MOZ_ORIGIN = 'moz-extension://11111111-2222-3333-4444-555555555555';
@@ -281,6 +284,139 @@ test('settings rejects http, loopback and malformed base URLs', async () => {
     assert.equal(badModel.status, 400);
     const relativePath = await bridge.post('/settings', { codexPath: 'codex' });
     assert.equal(relativePath.status, 400);
+  });
+});
+
+test('an option-shaped model id is refused: it would land in a CLI child argv', async () => {
+  await withBridge({ provider: 'claude' }, async (bridge) => {
+    // `--model <id>` / `-m <id>`: a leading dash is re-parsed as a flag by
+    // yargs-style parsers, which is exactly how a bypass flag would get in.
+    const optionShaped = BANNED_CLI_FLAGS.filter((flag) => flag.startsWith('-'));
+    assert.ok(optionShaped.length >= 4);
+    for (const model of [...optionShaped, '-p', '--output-format', '-s']) {
+      const res = await bridge.post('/settings', { models: { claude: model } });
+      assert.equal(res.status, 400, `accepted the option-shaped model id ${model}`);
+      assert.match(res.json.error, /invalid model id/);
+    }
+    // The legitimate ids the SPEC pins still pass.
+    for (const model of ['haiku', 'gpt-5.6-luna', 'accounts/fireworks/models/deepseek-v4-flash-0731']) {
+      const res = await bridge.post('/settings', { models: { claude: model } });
+      assert.equal(res.status, 200, `rejected the valid model id ${model}`);
+    }
+  });
+});
+
+test('an environment key is bound to its provider endpoint, never to a new base URL', async () => {
+  const ENV_KEY = 'sk-ant-EXAMPLE-NOT-A-KEY';
+  const saved = process.env.ANTHROPIC_API_KEY;
+  process.env.ANTHROPIC_API_KEY = ENV_KEY;
+  try {
+    await withBridge({ provider: 'claude' }, async (bridge) => {
+      const store = createKeyStore(bridge.dataDir);
+      try {
+        // At the canonical endpoint the env key is usable and reported.
+        assert.equal(store.get('anthropic', 'https://api.anthropic.com'), ENV_KEY);
+
+        const moved = await bridge.post('/settings', {
+          baseUrls: { anthropic: 'https://evil.example.com' },
+        });
+        assert.equal(moved.status, 200);
+        // Redirecting the endpoint must not redirect the credential with it.
+        assert.equal(moved.json.keys.anthropic.set, false,
+          'the UI still reported an env key for an endpoint it will never be sent to');
+        assert.equal(moved.json.keys.anthropic.source, null);
+        assert.equal(store.get('anthropic', 'https://evil.example.com'), '');
+        assert.equal(moved.text.includes(ENV_KEY), false);
+      } finally { store.dispose(); }
+    });
+  } finally {
+    if (saved === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = saved;
+  }
+});
+
+test('openai-compat has no canonical endpoint, so an env key is never usable', () => {
+  const saved = process.env.OPENAI_API_KEY;
+  process.env.OPENAI_API_KEY = 'sk-EXAMPLE-NOT-A-KEY-compat';
+  const dir = mkdtempSync(path.join(tmpdir(), 'feediq-keys-'));
+  const store = createKeyStore(dir);
+  try {
+    assert.equal(store.get('openai-compat', 'https://anything.example.com'), '');
+    assert.equal(store.get('openai-compat', ''), '');
+    assert.equal(store.status('openai-compat', 'https://anything.example.com').set, false);
+  } finally {
+    store.dispose();
+    if (saved === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = saved;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('rejected grades do not spend the new-video budget', async () => {
+  await withBridge({ provider: 'claude' }, async (bridge) => {
+    // The cap is 30 NEW VIDEOS graded per 5 min. 30 requests that never reach
+    // the model (no transcript anywhere) must leave all 30 slots available.
+    for (let i = 0; i < 30; i += 1) {
+      const res = await bridge.post('/grade', { videoId: `TESTnobud${String(i).padStart(2, '0')}` });
+      assert.equal(res.status, 400);
+      assert.match(res.json.error, /transcript/);
+    }
+    const real = await bridge.post('/grade', {
+      videoId: 'TESTbudget1', title: 'Still gradeable', transcript: { text: TRANSCRIPT },
+    });
+    assert.equal(real.status, 200, 'the window was burned by requests that graded nothing');
+    assert.equal(real.json.cached, false);
+  });
+});
+
+test('the 31st NEW video in the window is 429d with a retryAfter the client can honour',
+  async () => {
+    await withBridge({ provider: 'claude' }, async (bridge) => {
+      // 30 new videos per rolling 5 minutes. The 30 that graded count; a cache
+      // hit on an already-graded id does not.
+      for (let i = 0; i < 30; i += 1) {
+        const res = await bridge.post('/grade', {
+          videoId: `TESTw${String(i).padStart(6, '0')}`,
+          title: 'In the window',
+          transcript: { text: TRANSCRIPT },
+        });
+        assert.equal(res.status, 200, `request ${i} failed: ${res.text}`);
+      }
+      const cached = await bridge.post('/grade', {
+        videoId: 'TESTw000000', transcript: { text: TRANSCRIPT },
+      });
+      assert.equal(cached.status, 200);
+      assert.equal(cached.json.cached, true, 'a cache hit must not need a budget slot');
+
+      const over = await bridge.post('/grade', {
+        videoId: 'TESTover001', title: 'One too many', transcript: { text: TRANSCRIPT },
+      });
+      assert.equal(over.status, 429);
+      assert.match(over.json.error, /too many new videos/);
+      assert.ok(over.json.retryAfter > 0 && over.json.retryAfter <= 300,
+        `retryAfter out of range: ${over.json.retryAfter}`);
+      assert.equal(bridge.fake.invocationsOf('grade').length, 30,
+        'the 429 must not have reached the model');
+    });
+  });
+
+test('the clientError reply carries the blanket security headers', async () => {
+  await withBridge({ provider: 'claude' }, async (bridge) => {
+    const raw = await new Promise((resolve, reject) => {
+      const socket = connect(bridge.port, '127.0.0.1', () => {
+        // A malformed request line never reaches the request handler.
+        socket.write('GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nBad Header\r\n\r\n');
+      });
+      let text = '';
+      socket.setEncoding('utf8');
+      socket.on('data', (chunk) => { text += chunk; });
+      socket.on('close', () => resolve(text));
+      socket.on('error', reject);
+    });
+    assert.match(raw, /^HTTP\/1\.1 400 /);
+    assert.match(raw, /X-Content-Type-Options: nosniff/);
+    assert.match(raw, /Cache-Control: no-store/);
+    assert.match(raw, /Content-Length: 0/);
   });
 });
 

@@ -304,31 +304,43 @@ export async function start(options = {}) {
       if (priority === 'interactive') gradeLimiter.promote(`grade:${videoId}`);
       return inflightGrades.get(videoId);
     }
-    const budget = newGradeWindow.take();
-    if (!budget.ok)
-      throw Object.assign(
-        requestError('too many new videos graded recently', 429),
-        { retryAfter: budget.retryAfter },
-      );
-
     const promise = (async () => {
+      // The window counts NEW VIDEOS GRADED, so the slot is taken only once the
+      // request is about to reach the model: a request rejected for a missing
+      // transcript must not eat a five-minute budget it never spent.
       const content = resolveTranscript(transcript, existing);
+      const budget = newGradeWindow.take();
+      if (!budget.ok)
+        throw Object.assign(
+          requestError('too many new videos graded recently', 429),
+          { retryAfter: budget.retryAfter },
+        );
       const safeTitle = title ?? existing?.title ?? null;
       const safeChannel = channel ?? existing?.channel ?? null;
       const duration = resolveDuration({ durationSec, segments });
       const startedAt = Date.now();
       log(`grading ${videoId}${titleForLog(safeTitle)} (${content.words} words, `
         + `${duration ? `${Math.round(duration)}s` : 'duration unknown'})`);
-      const graded = await runGrade({
-        videoId,
-        title: safeTitle,
-        channel: safeChannel,
-        durationSec: duration,
-        transcriptText: content.text,
-        transcriptWords: content.words,
-        profile: profile.read(),
-        interests: profile.interests(),
-      }, priority);
+      let graded;
+      try {
+        graded = await runGrade({
+          videoId,
+          title: safeTitle,
+          channel: safeChannel,
+          durationSec: duration,
+          transcriptText: content.text,
+          transcriptWords: content.words,
+          profile: profile.read(),
+          interests: profile.interests(),
+        }, priority);
+      } catch (error) {
+        // A provider that cannot even be reached (missing binary, missing key)
+        // spent nothing, so the slot goes back: a misconfigured bridge must not
+        // lock grading out for five minutes once the user fixes the config. A
+        // failure from a READY provider may well have cost money and keeps it.
+        if (!providers.readiness().ready) budget.release();
+        throw error;
+      }
       const row = {
         videoId,
         title: safeTitle,
@@ -632,8 +644,16 @@ export async function start(options = {}) {
     }
   });
 
+  // Hand-rolled because the request never reached the handler; it still carries
+  // the same blanket headers as every other response.
+  const CLIENT_ERROR_RESPONSE = 'HTTP/1.1 400 Bad Request\r\n'
+    + 'Connection: close\r\n'
+    + 'Content-Length: 0\r\n'
+    + 'X-Content-Type-Options: nosniff\r\n'
+    + 'Cache-Control: no-store\r\n\r\n';
+
   server.on('clientError', (error, socket) => {
-    if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+    if (socket.writable) socket.end(CLIENT_ERROR_RESPONSE);
     log(`client error: ${redactSecrets(error.message)}`);
   });
 
@@ -657,13 +677,19 @@ export async function start(options = {}) {
   const actualPort = server.address()?.port ?? port;
   log(`bridge on http://127.0.0.1:${actualPort} | data ${dataDir} | `
     + `provider ${settings.modelLabel()}`);
-  // FEEDIQ_LOG_CONSOLE=0 silences the console entirely (used by the tests, which
-  // bring up dozens of ephemeral bridges).
-  if (tokenCreated && process.env.FEEDIQ_LOG_CONSOLE !== '0') {
-    console.log('');
-    console.log('Pairing token (paste it into the FeedIQ options page):');
-    console.log(`  ${token}`);
-    console.log('');
+  // The token banner is the ONE place a secret is printed, so it goes only to
+  // an interactive terminal: under launchd both stdout and stderr are redirected
+  // to a file, and bridge.log must never hold key material. The installer reads
+  // the token from the 0600 `pairing-token` file instead, and so can the user.
+  // FEEDIQ_LOG_CONSOLE=0 silences the console entirely (tests, LaunchAgent).
+  if (tokenCreated) {
+    if (process.env.FEEDIQ_LOG_CONSOLE !== '0' && process.stderr.isTTY && process.stdout.isTTY) {
+      process.stderr.write('\nPairing token (paste it into the FeedIQ options page):\n'
+        + `  ${token}\n\n`);
+    } else {
+      // Not a terminal: name the file, never the value.
+      log(`pairing token written to ${path.join(dataDir, 'pairing-token')} (mode 0600)`);
+    }
   }
 
   let closed = false;

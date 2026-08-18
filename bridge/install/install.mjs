@@ -111,7 +111,7 @@ export function xmlEscape(value) {
 /**
  * Renders the LaunchAgent plist from the template.
  * @param {{nodeBin: string, serverJs: string, workingDir: string, agentPath: string,
- *          logPath: string, extraArgs?: string[]}} vars
+ *          logPath: string, launchdLogPath: string, extraArgs?: string[]}} vars
  * @returns {string}
  */
 export function renderPlist(vars) {
@@ -127,6 +127,10 @@ export function renderPlist(vars) {
     WORKING_DIRECTORY: xmlEscape(vars.workingDir),
     PATH: xmlEscape(vars.agentPath),
     LOG_PATH: xmlEscape(vars.logPath),
+    // launchd's own capture of stdout/stderr goes to a SEPARATE file: the
+    // bridge's redacted bridge.log must never also receive whatever a crashing
+    // Node process happens to print.
+    LAUNCHD_LOG_PATH: xmlEscape(vars.launchdLogPath),
   };
   const rendered = template.replace(/\{\{(\w+)\}\}/g, (match, key) =>
     key in values ? values[key] : match,
@@ -139,7 +143,8 @@ export function renderPlist(vars) {
 /**
  * @param {string} dataDir
  * @returns {{dataDir: string, appDir: string, serverJs: string, logPath: string,
- *            tokenPath: string, nodeBin: string, agentPath: string}}
+ *            launchdLogPath: string, tokenPath: string, nodeBin: string,
+ *            agentPath: string}}
  */
 export function plan(dataDir) {
   const appDir = path.join(dataDir, 'app');
@@ -148,6 +153,7 @@ export function plan(dataDir) {
     appDir,
     serverJs: path.join(appDir, 'server.js'),
     logPath: path.join(dataDir, 'bridge.log'),
+    launchdLogPath: path.join(dataDir, 'launchd.log'),
     tokenPath: path.join(dataDir, 'pairing-token'),
     // Absolute interpreter path: launchd has no shell and no version manager.
     nodeBin: process.execPath,
@@ -241,6 +247,7 @@ function installMacOS(opts) {
   console.log(`  bridge:   ${p.serverJs}`);
   console.log(`  data dir: ${p.dataDir}`);
   console.log(`  log:      ${p.logPath}`);
+  console.log(`  launchd:  ${p.launchdLogPath}`);
   console.log(`  health:   curl -s http://127.0.0.1:8490/health`);
 
   const token = waitForToken(p.tokenPath);
@@ -251,7 +258,10 @@ function installMacOS(opts) {
   } else {
     console.log('');
     console.log(`The bridge has not written ${p.tokenPath} yet.`);
-    console.log(`Check ${p.logPath}, then read the token from that file.`);
+    // The token is never printed to a log: those files say why the agent did
+    // not start, and the token itself is read from its own 0600 file.
+    console.log(`Check ${p.launchdLogPath} and ${p.logPath}, then:`);
+    console.log(`  cat ${p.tokenPath}`);
   }
 }
 
