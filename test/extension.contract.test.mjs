@@ -1,0 +1,218 @@
+// Contract tests: the REAL bridge-client talks to the REAL background handlers
+// through a stubbed runtime, and the background talks to a REAL bridge.
+//
+// This is the seam where three streams meet, so nothing is mocked out except
+// the browser APIs themselves. The background registers its listeners exactly
+// once per process (that is the point of `registerListeners` being idempotent),
+// so the whole file shares ONE fake runtime and swaps the storage values and
+// the sender per test.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { TRANSCRIPT, createBridge } from './helpers/harness.mjs';
+import { CONTENT_SENDER, OPTIONS_SENDER, installFakeRuntime } from './helpers/fake-runtime.mjs';
+
+const { ERR, MSG, PORT_NAME, ROUTES } = await import('../extension/src/shared/messages.js');
+const { DEFAULT_BRIDGE_PORT, TIMEOUTS } = await import('../extension/src/shared/constants.js');
+
+const runtime = installFakeRuntime({ sender: OPTIONS_SENDER });
+const background = await import('../extension/src/background/main.js');
+const client = await import('../extension/src/shared/bridge-client.js');
+assert.equal(background.registerListeners(), true);
+
+/**
+ * Point the stubbed storage at a fresh bridge, run `fn`, then tear both down.
+ * @param {{sender?: any, token?: string|null, port?: number}} [options]
+ */
+async function withWiring(options, fn) {
+  const { sender = OPTIONS_SENDER, token = undefined, port = undefined } = options || {};
+  const bridge = await createBridge({ provider: 'claude' });
+  runtime.setSender(sender);
+  await runtime.api.storage.local.set({
+    bridgePort: port ?? bridge.port,
+    bridgeToken: token === undefined ? bridge.token : token,
+  });
+  try {
+    await fn({ bridge });
+  } finally {
+    client.disconnectBridge();
+    runtime.setSender(OPTIONS_SENDER);
+    await bridge.close();
+  }
+}
+
+/** Open a raw Port and expose a request/await helper over it. */
+function rawPort() {
+  const port = globalThis.chrome.runtime.connect({ name: PORT_NAME });
+  /** @type {any[]} */
+  const replies = [];
+  port.onMessage.addListener((frame) => replies.push(frame));
+  return {
+    port,
+    /** @param {string} id @param {string} route */
+    ask(id, route, method = 'POST', body = {}) {
+      return new Promise((resolve, reject) => {
+        const deadline = Date.now() + 8000;
+        const timer = setInterval(() => {
+          const found = replies.find((frame) => frame.id === id);
+          if (found) { clearInterval(timer); resolve(found); return; }
+          if (Date.now() > deadline) {
+            clearInterval(timer);
+            reject(new Error(`no port reply for ${route}`));
+          }
+        }, 5);
+        port.postMessage({ id, route, method, body });
+      });
+    },
+  };
+}
+
+test('the pinned messaging contract has exactly the pinned values', () => {
+  assert.deepEqual(ROUTES, {
+    GRADES: '/grades',
+    GRADE: '/grade',
+    RATE: '/rate',
+    INTEREST: '/interest',
+    FACTCHECK: '/factcheck',
+    TRANSCRIPT: '/transcript',
+    SETTINGS: '/settings',
+    HEALTH: '/health',
+  });
+  assert.equal(PORT_NAME, 'feediq-bridge');
+  assert.deepEqual(MSG, { BG_PING: 'feediq:bg-ping', YT_SLOT: 'feediq:yt-slot' });
+  assert.deepEqual(ERR, {
+    UNREACHABLE: 'UNREACHABLE', HTTP: 'HTTP', TIMEOUT: 'TIMEOUT', INTERRUPTED: 'INTERRUPTED',
+  });
+  assert.equal(DEFAULT_BRIDGE_PORT, 8490);
+  assert.deepEqual(TIMEOUTS, {
+    health: 5000, settings: 5000, grades: 10000, transcript: 10000,
+    rate: 10000, interest: 10000, grade: 180000, factcheck: 600000,
+  });
+});
+
+test('a bridge call travels over the Port and returns parsed JSON', async () => {
+  await withWiring({}, async ({ bridge }) => {
+    const seeded = await bridge.post('/grade', {
+      videoId: 'TESTwire001', title: 'Wired', transcript: { text: TRANSCRIPT },
+    });
+    assert.equal(seeded.status, 200);
+
+    const grades = await client.bridgePost(ROUTES.GRADES, { ids: ['TESTwire001'] });
+    assert.equal(grades.grades.TESTwire001.grade.iq, 6.5);
+
+    const health = await client.bridgeGet(ROUTES.HEALTH);
+    assert.equal(health.paired, true);
+    assert.equal(health.gradedCount, 1);
+
+    // GET query params are appended by the background via URL, not concatenation.
+    const transcript = await client.bridgeGet(ROUTES.TRANSCRIPT, { query: { v: 'TESTwire001' } });
+    assert.match(transcript.text, /measured experiment/);
+  });
+});
+
+test('a route outside the closed enum is rejected before any I/O', async () => {
+  await withWiring({}, async () => {
+    const originalFetch = globalThis.fetch;
+    let fetches = 0;
+    globalThis.fetch = (...args) => { fetches += 1; return originalFetch(...args); };
+    try {
+      await assert.rejects(() => client.bridgePost('/admin', {}), (error) => {
+        assert.equal(error.name, 'BridgeError');
+        assert.equal(error.code, ERR.HTTP);
+        return true;
+      });
+      // A frame that bypasses the client must still be refused by the background.
+      const reply = await rawPort().ask('x1', '/etc/passwd', 'GET', null);
+      assert.equal(reply.ok, false);
+      assert.equal(reply.code, ERR.HTTP);
+      assert.match(reply.error, /route not allowed/);
+      assert.equal(fetches, 0, 'a rejected route must not reach the network');
+    } finally { globalThis.fetch = originalFetch; }
+  });
+});
+
+test('a content-script sender may not use SETTINGS or HEALTH', async () => {
+  await withWiring({ sender: CONTENT_SENDER }, async () => {
+    const channel = rawPort();
+
+    const settings = await channel.ask('s1', ROUTES.SETTINGS, 'GET', null);
+    assert.equal(settings.ok, false);
+    assert.match(settings.error, /not permitted for content scripts/);
+
+    const health = await channel.ask('s2', ROUTES.HEALTH, 'GET', null);
+    assert.equal(health.ok, false);
+
+    // The routes a content script IS allowed to use still work.
+    const grades = await channel.ask('s3', ROUTES.GRADES, 'POST', { ids: [] });
+    assert.equal(grades.ok, true);
+    assert.equal(grades.status, 200);
+    assert.deepEqual(grades.data.grades, {});
+  });
+});
+
+test('an unknown sender (neither tab nor extension page) is refused', async () => {
+  await withWiring({ sender: { url: 'https://evil.example/' } }, async () => {
+    const reply = await rawPort().ask('e1', ROUTES.GRADES, 'POST', { ids: [] });
+    assert.equal(reply.ok, false);
+    assert.match(reply.error, /sender not permitted/);
+  });
+});
+
+test('an HTTP failure surfaces as ERR.HTTP with the status and body', async () => {
+  await withWiring({ token: 'not-the-pairing-token' }, async () => {
+    await assert.rejects(() => client.bridgePost(ROUTES.GRADES, { ids: [] }), (error) => {
+      assert.equal(error.code, ERR.HTTP);
+      assert.equal(error.status, 401);
+      assert.match(String(error.body.error), /X-FeedIQ-Token/);
+      return true;
+    });
+  });
+});
+
+test('an unreachable bridge surfaces as ERR.UNREACHABLE', async () => {
+  // Port 1 is reserved and never listening.
+  await withWiring({ port: 1 }, async () => {
+    await assert.rejects(() => client.bridgePost(ROUTES.GRADES, { ids: [] }), (error) => {
+      assert.equal(error.code, ERR.UNREACHABLE);
+      return true;
+    });
+  });
+});
+
+test('a port disconnect mid-request surfaces as ERR.INTERRUPTED', async () => {
+  await withWiring({}, async () => {
+    const pending = client.bridgePost(ROUTES.GRADES, { ids: [] });
+    client.disconnectBridge();
+    await assert.rejects(() => pending, (error) => {
+      assert.equal(error.code, ERR.INTERRUPTED);
+      return true;
+    });
+    // The client reconnects transparently on the next call.
+    const after = await client.bridgePost(ROUTES.GRADES, { ids: [] });
+    assert.deepEqual(after.grades, {});
+  });
+});
+
+test('one-shot messages answer through sendResponse, never a returned promise', async () => {
+  await withWiring({}, async () => {
+    assert.deepEqual(await background.handleMessage(MSG.BG_PING, OPTIONS_SENDER), { ok: true });
+    assert.deepEqual(await background.handleMessage({ type: MSG.BG_PING }, OPTIONS_SENDER),
+      { ok: true });
+    const unknown = await background.handleMessage({ type: 'feediq:nope' }, OPTIONS_SENDER);
+    assert.equal(unknown.ok, false);
+
+    // Through the registered listener, which returns `true` synchronously.
+    const reply = await globalThis.chrome.runtime.sendMessage({ type: MSG.BG_PING });
+    assert.deepEqual(reply, { ok: true });
+  });
+});
+
+test('YT slot grants are serialized at least two seconds apart and persisted', async () => {
+  const seeded = Date.now() - 1500;
+  await runtime.api.storage.local.set({ lastYtCallAt: seeded });
+  const first = await background.grantYtSlot();
+  assert.ok(first >= seeded + 2000, `slot granted ${first - seeded}ms after the last call`);
+  const stored = await runtime.api.storage.local.get('lastYtCallAt');
+  assert.equal(stored.lastYtCallAt, first);
+});
