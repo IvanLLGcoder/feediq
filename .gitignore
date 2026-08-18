@@ -4,4 +4,8 @@ data/
 *.zip
 *.log
 llm-keys.json
+pairing-token
+feediq.db*
+profile.md
+docs/local/
 .DS_Store

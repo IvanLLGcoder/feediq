@@ -4,12 +4,12 @@
   "description": "An intelligence layer for your YouTube feed — every video graded before you click.",
   "type": "module",
   "license": "MIT",
-  "engines": { "node": ">=22" },
+  "engines": { "node": ">=24" },
   "scripts": {
     "build": "node tools/build.mjs --target=all",
     "build:chrome": "node tools/build.mjs --target=chrome",
     "build:firefox": "node tools/build.mjs --target=firefox",
-    "test": "node --test test/",
+    "test": "FEEDIQ_OFFLINE=1 FEEDIQ_TEST=1 node --test \"test/**/*.test.mjs\"",
     "bridge": "node bridge/server.js --data-dir ./data"
   },
   "devDependencies": {
