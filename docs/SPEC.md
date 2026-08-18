@@ -19,7 +19,8 @@ clipboard and opens claude.ai.
 This is a clean-room rewrite of a proven Safari userscript prototype. The
 prototype is a READ-ONLY local reference; its absolute path and key line
 references live in `docs/local/REFERENCE.md` (gitignored — never commit
-absolute personal paths; CI enforces `git grep "/Users/"` → empty). Builders
+absolute personal paths; CI greps for absolute `/Users` home paths and that
+scan must come back empty, so this file spells none of them out). Builders
 MUST read the referenced files before implementing and MUST NOT modify them.
 Verified platform facts (Chrome/Firefox MV3) live in `docs/RESEARCH.md`;
 where this spec and RESEARCH.md overlap, this spec wins.
@@ -523,7 +524,8 @@ print systemd-user instructions.
 `engines.node: ">=24"`. CI (Node 24): secret scan first —
 `grep -rInE "(sk-ant-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{32,}|fw_[A-Za-z0-9]{20,})"`
 must be empty (docs/tests use `sk-ant-EXAMPLE-NOT-A-KEY` / `fw_EXAMPLE`);
-`git grep -n "/Users/"` must be empty; banned-CLI-flags grep must be empty;
+the absolute-home-path grep (`git grep -nE '/Users[/][A-Za-z0-9._~-]'`) must be
+empty; the banned-CLI-flags grep must be empty;
 then `npm ci`, `npm test` (with `FEEDIQ_OFFLINE=1 FEEDIQ_TEST=1`),
 `node tools/build.mjs --target=all`, upload zips.
 
@@ -592,6 +594,6 @@ constraints, not narration. English throughout; UI copy short and neutral.
 `npm ci && FEEDIQ_OFFLINE=1 FEEDIQ_TEST=1 npm test` green;
 `node tools/build.mjs --target=all` yields two loadable dists + zips whose
 manifest-referenced paths all exist; `node --check` passes on every source
-file; `git grep` finds no banned axis names (SPEC.md excepted), no
-`/Users/`, no real-looking keys, no banned CLI flags, no `innerHTML` under
-`extension/src`.
+file; `git grep` finds no banned axis names (SPEC.md excepted), no absolute
+`/Users` home path, no real-looking keys, no banned CLI flags, no `innerHTML`
+under `extension/src`.
