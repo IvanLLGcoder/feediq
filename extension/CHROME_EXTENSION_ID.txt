@@ -1,0 +1,21 @@
+FeedIQ — pinned Chrome extension id
+===================================
+
+id:  pjlmephfgghcoljkhpjeefpammlojnbh
+origin: chrome-extension://pjlmephfgghcoljkhpjeefpammlojnbh
+
+The id is derived from the fixed "key" in extension/manifest.chrome.json
+(SHA-256 of the SPKI DER public key, first 16 bytes, each hex nibble mapped
+0-9a-f -> a-p). It stays identical for unpacked loads, local zips and any
+future Web Store upload, which is what lets the bridge allowlist exactly one
+chrome-extension:// origin instead of a wildcard.
+
+The bridge CORS allowlist (bridge/lib/security.js) must contain this exact
+origin. Additional origins are added at runtime with --allow-extension-origin.
+
+Firefox uses a per-profile moz-extension:// UUID, so it is NOT pinnable; there
+the pairing token — not the origin — is the authenticator (see SPEC.md, "CORS &
+transport hardening").
+
+Regenerating the key changes the id and breaks that allowlist: do not rotate it
+without updating the bridge in the same commit.

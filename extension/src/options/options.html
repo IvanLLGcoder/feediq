@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FeedIQ settings</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+<main class="page">
+  <header class="head">
+    <h1>FeedIQ</h1>
+    <p class="sub">Grades every YouTube video before you click. Everything stays on
+      your machine except what the provider you pick below receives.</p>
+  </header>
+
+  <!-- ---------------- Bridge ---------------- -->
+  <section class="card" aria-labelledby="h-bridge">
+    <h2 id="h-bridge">Bridge</h2>
+    <p class="sub">The extension never talks to the bridge directly — every request
+      goes through the background page over <code>127.0.0.1</code>.</p>
+
+    <div class="row">
+      <label class="lbl" for="port">Port</label>
+      <input id="port" class="in in-num" type="number" min="1" max="65535" step="1"
+             inputmode="numeric" autocomplete="off">
+      <p class="hint">Restart the bridge with a matching <code>--port</code> after
+        changing this — the running bridge does not pick up the new value.</p>
+    </div>
+
+    <div class="row">
+      <label class="lbl" for="token">Pairing token</label>
+      <input id="token" class="in" type="password" autocomplete="off" spellcheck="false"
+             placeholder="paste the token printed by the bridge">
+      <label class="check inline"><input id="token-show" type="checkbox"> Show</label>
+      <p class="hint">Printed on first run by <code>npm run bridge</code> and by the
+        installer. It authenticates this browser to your local bridge; it is not an
+        API key.</p>
+    </div>
+
+    <div class="row">
+      <div class="health">
+        <span id="health-dot" class="dot" data-state="unknown" aria-hidden="true"></span>
+        <span id="health-text" class="health-text">Checking…</span>
+        <button id="health-refresh" class="btn btn-quiet" type="button">Re-check</button>
+      </div>
+      <p id="health-detail" class="hint"></p>
+    </div>
+
+    <div id="perm-row" class="row hidden">
+      <p class="hint">Firefox has not granted access to <code>http://127.0.0.1/*</code>
+        yet, so the background cannot reach the bridge.</p>
+      <button id="perm-btn" class="btn" type="button">Grant permission</button>
+    </div>
+
+    <div class="row">
+      <p class="lbl">Run the bridge</p>
+      <div class="cmd">
+        <code id="cmd-run">npm run bridge</code>
+        <button class="btn btn-quiet copy" type="button" data-copy="cmd-run">Copy</button>
+      </div>
+      <div class="cmd">
+        <code id="cmd-port">npm run bridge -- --port 8490</code>
+        <button class="btn btn-quiet copy" type="button" data-copy="cmd-port">Copy</button>
+      </div>
+      <div class="cmd">
+        <code id="cmd-install">node bridge/install/install.mjs</code>
+        <button class="btn btn-quiet copy" type="button" data-copy="cmd-install">Copy</button>
+      </div>
+      <p class="hint">The third command installs the bridge as a background service
+        (macOS launchd; Linux prints systemd-user instructions) and reprints the
+        pairing token. <code>node bridge/install/uninstall.mjs</code> reverses it.</p>
+    </div>
+  </section>
+
+  <!-- ---------------- Intelligence provider ---------------- -->
+  <section class="card" aria-labelledby="h-provider">
+    <h2 id="h-provider">Intelligence provider</h2>
+    <p class="sub">Grading and profile refines run through the provider you select.
+      Fact-check needs live web search and therefore a CLI provider.</p>
+    <p id="provider-ready" class="warn hidden"></p>
+
+    <div class="prov" data-provider="codex">
+      <label class="pick"><input type="radio" name="provider" value="codex"> Codex CLI</label>
+      <div class="fields">
+        <p class="hint">Runs the local <code>codex</code> binary — billed to your
+          existing subscription, no API key.</p>
+        <label class="sub-lbl" for="model-codex">Model</label>
+        <input id="model-codex" class="in" type="text" autocomplete="off" spellcheck="false">
+        <label class="sub-lbl" for="codex-path">Binary path (optional)</label>
+        <input id="codex-path" class="in" type="text" autocomplete="off" spellcheck="false"
+               placeholder="e.g. /opt/homebrew/bin/codex">
+      </div>
+    </div>
+
+    <div class="prov" data-provider="claude">
+      <label class="pick"><input type="radio" name="provider" value="claude"> Claude Code CLI</label>
+      <div class="fields">
+        <p class="hint">Runs the local <code>claude</code> binary — billed to your
+          existing subscription, no API key.</p>
+        <label class="sub-lbl" for="model-claude">Model</label>
+        <input id="model-claude" class="in" type="text" autocomplete="off" spellcheck="false">
+        <label class="sub-lbl" for="claude-path">Binary path (optional)</label>
+        <input id="claude-path" class="in" type="text" autocomplete="off" spellcheck="false"
+               placeholder="e.g. /opt/homebrew/bin/claude">
+      </div>
+    </div>
+
+    <div class="prov" data-provider="anthropic">
+      <label class="pick"><input type="radio" name="provider" value="anthropic"> Anthropic API</label>
+      <div class="fields">
+        <p class="hint">Metered API billing. Transcripts, your learned profile and
+          recent interest titles are sent to api.anthropic.com.</p>
+        <label class="sub-lbl" for="model-anthropic">Model</label>
+        <input id="model-anthropic" class="in" type="text" autocomplete="off" spellcheck="false">
+        <label class="sub-lbl" for="key-anthropic">API key</label>
+        <input id="key-anthropic" class="in" type="password" autocomplete="off" spellcheck="false"
+               placeholder="write-only — leave blank to keep the stored key">
+        <p id="keystate-anthropic" class="hint keystate"></p>
+      </div>
+    </div>
+
+    <div class="prov" data-provider="fireworks">
+      <label class="pick"><input type="radio" name="provider" value="fireworks"> Fireworks</label>
+      <div class="fields">
+        <p class="hint">OpenAI-compatible preset. Use the full
+          <code>accounts/fireworks/models/…</code> id — bare ids 404.</p>
+        <label class="sub-lbl" for="model-fireworks">Model</label>
+        <input id="model-fireworks" class="in" type="text" autocomplete="off" spellcheck="false">
+        <label class="sub-lbl" for="key-fireworks">API key</label>
+        <input id="key-fireworks" class="in" type="password" autocomplete="off" spellcheck="false"
+               placeholder="write-only — leave blank to keep the stored key">
+        <p id="keystate-fireworks" class="hint keystate"></p>
+      </div>
+    </div>
+
+    <div class="prov" data-provider="openai-compat">
+      <label class="pick"><input type="radio" name="provider" value="openai-compat"> OpenAI-compatible</label>
+      <div class="fields">
+        <p class="hint">Any <code>/chat/completions</code> endpoint. The base URL must
+          be <code>https:</code> and non-loopback; changing it clears the stored key,
+          because a key is only ever sent to the URL it was saved for.</p>
+        <label class="sub-lbl" for="baseurl-openai-compat">Base URL</label>
+        <input id="baseurl-openai-compat" class="in" type="url" autocomplete="off" spellcheck="false"
+               placeholder="https://api.example.com/v1">
+        <label class="sub-lbl" for="model-openai-compat">Model</label>
+        <input id="model-openai-compat" class="in" type="text" autocomplete="off" spellcheck="false">
+        <label class="sub-lbl" for="key-openai-compat">API key</label>
+        <input id="key-openai-compat" class="in" type="password" autocomplete="off" spellcheck="false"
+               placeholder="write-only — leave blank to keep the stored key">
+        <p id="keystate-openai-compat" class="hint keystate"></p>
+      </div>
+    </div>
+
+    <div class="actions">
+      <button id="provider-save" class="btn btn-primary" type="button">Save provider settings</button>
+      <span id="provider-status" class="status" role="status"></span>
+    </div>
+    <p class="hint">Keys are written to the bridge and never stored in the browser.
+      Saved keys are only ever shown as a SHA-256 fingerprint.</p>
+  </section>
+
+  <!-- ---------------- Grading ---------------- -->
+  <section class="card" aria-labelledby="h-grading">
+    <h2 id="h-grading">Grading</h2>
+
+    <div class="row">
+      <label class="lbl" for="threshold">Below-bar threshold <output id="threshold-out" for="threshold"></output></label>
+      <input id="threshold" class="slider" type="range" min="1" max="10" step="0.5">
+      <p class="hint">Videos scoring under this are flagged as below your bar.</p>
+    </div>
+
+    <div class="row">
+      <label class="lbl" for="good">Good score <output id="good-out" for="good"></output></label>
+      <input id="good" class="slider" type="range" min="1" max="10" step="0.5">
+      <p class="hint">At or above this a chip turns green. Kept at or above the
+        threshold automatically.</p>
+    </div>
+
+    <div class="row">
+      <label class="lbl" for="autograde">Auto-graded tiles per page</label>
+      <input id="autograde" class="in in-num" type="number" min="0" max="60" step="1"
+             inputmode="numeric" autocomplete="off">
+      <p class="hint">The rest of the feed gets an analyze button instead.</p>
+    </div>
+
+    <label class="check"><input id="hide-shorts" type="checkbox"> Hide Shorts and live streams</label>
+    <label class="check"><input id="watch-panel" type="checkbox"> Show the watch-page panel</label>
+    <label class="check"><input id="factcheck" type="checkbox"> Enable fact-check</label>
+    <p id="factcheck-note" class="hint hidden">Fact-check needs live web search, so it
+      requires the Codex CLI or Claude Code CLI provider.</p>
+
+    <div class="actions">
+      <span id="prefs-status" class="status" role="status"></span>
+    </div>
+  </section>
+</main>
+<!-- build.mjs bundles options.js as an IIFE, so this is a classic deferred script -->
+<script src="options.js" defer></script>
+</body>
+</html>

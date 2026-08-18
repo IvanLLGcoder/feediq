@@ -1,0 +1,164 @@
+/**
+ * Bridge transport used by content scripts, options and popup.
+ *
+ * Content scripts never fetch the bridge themselves (Invariant 5): every call
+ * travels over a long-lived runtime Port to the background, which owns the
+ * closed ROUTES enum, the pairing token and the sender privilege split.
+ *
+ * Port messages keep the Chrome service worker / Firefox event page alive.
+ * A disconnect mid-request is NOT a hard error: it surfaces as
+ * ERR.INTERRUPTED and callers re-poll POST /grades (cheap, cache-only).
+ */
+
+import { TIMEOUTS } from './constants.js';
+import { ERR, PORT_NAME, ROUTES } from './messages.js';
+
+/** Resolved lazily so tests can install a stubbed runtime after import. */
+const api = () => globalThis.browser ?? globalThis.chrome;
+
+const ROUTE_PATHS = new Set(Object.values(ROUTES));
+
+/** Client timers must lose to the background's own per-route timeout. */
+const CLIENT_GRACE_MS = 2000;
+
+/** @type {any} */
+let port = null;
+/** @type {Map<string, {resolve:(v:any)=>void, reject:(e:any)=>void, timer:any}>} */
+const pending = new Map();
+let seq = 0;
+
+/** Error thrown by every bridge call. `.code` is one of ERR.*. */
+export class BridgeError extends Error {
+  /**
+   * @param {string} message
+   * @param {{code?:string, status?:number, body?:unknown}} [info]
+   */
+  constructor(message, info = {}) {
+    super(message);
+    this.name = 'BridgeError';
+    /** @type {string} */
+    this.code = info.code || ERR.UNREACHABLE;
+    if (info.status !== undefined) /** @type {number|undefined} */ (this.status = info.status);
+    if (info.body !== undefined) /** @type {unknown} */ (this.body = info.body);
+  }
+}
+
+/** @param {string} route @returns {string} path without query string */
+function routePath(route) {
+  return String(route).split('?')[0];
+}
+
+/** @param {string} route @returns {number} */
+function timeoutFor(route) {
+  const key = routePath(route).slice(1);
+  return TIMEOUTS[key] ?? TIMEOUTS.health;
+}
+
+/** Reject every in-flight request; used on disconnect. @param {BridgeError} err */
+function failAll(err) {
+  for (const [id, entry] of [...pending]) {
+    pending.delete(id);
+    clearTimeout(entry.timer);
+    entry.reject(err);
+  }
+}
+
+/** @param {any} frame */
+function onFrame(frame) {
+  if (!frame || typeof frame !== 'object') return;
+  const entry = pending.get(frame.id);
+  if (!entry) return;
+  pending.delete(frame.id);
+  clearTimeout(entry.timer);
+  if (frame.ok) entry.resolve(frame.data);
+  else entry.reject(new BridgeError(String(frame.error || 'bridge request failed'),
+    { code: frame.code, status: frame.status, body: frame.body }));
+}
+
+function onDisconnect() {
+  // Reading lastError swallows Chrome's "unchecked runtime.lastError" noise.
+  try { void api()?.runtime?.lastError; } catch { /* not available in all engines */ }
+  port = null;
+  failAll(new BridgeError('bridge port disconnected', { code: ERR.INTERRUPTED }));
+}
+
+/** @returns {any} the shared port, reconnecting after a disconnect */
+function ensurePort() {
+  if (port) return port;
+  const runtime = api()?.runtime;
+  if (!runtime || typeof runtime.connect !== 'function') {
+    throw new BridgeError('extension runtime unavailable', { code: ERR.UNREACHABLE });
+  }
+  const p = runtime.connect({ name: PORT_NAME });
+  p.onMessage.addListener(onFrame);
+  p.onDisconnect.addListener(onDisconnect);
+  port = p;
+  return p;
+}
+
+/**
+ * @param {string} route one of ROUTES (optionally with a query string)
+ * @param {'GET'|'POST'} method
+ * @param {unknown} body request body (POST) or query params (GET)
+ * @param {number|undefined} timeoutMs
+ * @returns {Promise<any>} the bridge's parsed JSON response
+ */
+function request(route, method, body, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    if (!ROUTE_PATHS.has(routePath(route))) {
+      reject(new BridgeError(`unknown route: ${route}`, { code: ERR.HTTP }));
+      return;
+    }
+    let p;
+    try { p = ensurePort(); } catch (err) { reject(err); return; }
+
+    const id = `${++seq}-${Math.random().toString(36).slice(2, 10)}`;
+    const ms = (Number.isFinite(timeoutMs) ? Number(timeoutMs) : timeoutFor(route)) + CLIENT_GRACE_MS;
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      reject(new BridgeError(`bridge timeout after ${ms}ms: ${route}`, { code: ERR.TIMEOUT }));
+    }, ms);
+    pending.set(id, { resolve, reject, timer });
+
+    try {
+      p.postMessage({ id, route, method, body });
+    } catch (err) {
+      pending.delete(id);
+      clearTimeout(timer);
+      port = null;
+      reject(new BridgeError(`bridge port write failed: ${err && err.message}`,
+        { code: ERR.INTERRUPTED }));
+    }
+  });
+}
+
+/**
+ * POST a JSON body to a bridge route.
+ * @param {string} route one of ROUTES
+ * @param {unknown} [body]
+ * @param {{timeoutMs?:number}} [opts] overrides the per-route TIMEOUTS entry
+ * @returns {Promise<any>}
+ */
+export async function bridgePost(route, body, { timeoutMs } = {}) {
+  return request(route, 'POST', body ?? {}, timeoutMs);
+}
+
+/**
+ * GET a bridge route. Query parameters may be appended to `route` directly
+ * (e.g. `/transcript?v=<id>`) or passed as `query` — the background builds the
+ * URL with `new URL(route, base)` and never by string concatenation.
+ * @param {string} route one of ROUTES
+ * @param {{timeoutMs?:number, query?:Record<string, string|number>}} [opts]
+ * @returns {Promise<any>}
+ */
+export async function bridgeGet(route, { timeoutMs, query } = {}) {
+  return request(route, 'GET', query ?? null, timeoutMs);
+}
+
+/** Drop the shared port (tests / teardown). In-flight calls fail INTERRUPTED. */
+export function disconnectBridge() {
+  const p = port;
+  port = null;
+  failAll(new BridgeError('bridge port closed', { code: ERR.INTERRUPTED }));
+  try { p?.disconnect?.(); } catch { /* already gone */ }
+}

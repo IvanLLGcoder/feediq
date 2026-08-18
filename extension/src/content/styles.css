@@ -1,0 +1,370 @@
+/* FeedIQ content styles — plain stylesheet, injected by the manifest (never
+ * imported from JS). Every rule is scoped under a .fiq-* class or an
+ * html[data-fiq-*] attribute; no bare YouTube selector is styled outside the
+ * opt-in html[data-fiq-hide-shorts] scope.
+ *
+ * Palette: our surfaces reference --fiq-* tokens which default to YouTube's
+ * --yt-spec-* design tokens (native light/dark) and fall back to literal
+ * colors if YouTube ever renames or drops them. data-fiq-theme is set from
+ * JS; [dark] is matched too so the right theme applies before our JS runs.
+ */
+
+html[data-fiq-active] {
+  --fiq-surface: var(--yt-spec-menu-background, #fff);
+  --fiq-text: var(--yt-spec-text-primary, #0f0f0f);
+  --fiq-text-2: var(--yt-spec-text-secondary, #606060);
+  --fiq-border: rgba(0, 0, 0, .1);
+  --fiq-layer: var(--yt-spec-badge-chip-background, rgba(0, 0, 0, .05));
+  --fiq-layer-hover: var(--yt-spec-10-percent-layer, rgba(0, 0, 0, .1));
+  --fiq-cta: var(--yt-spec-call-to-action, #065fd4);
+  --fiq-base: var(--yt-spec-base-background, #fff);
+  --fiq-err: #d93025;
+  --fiq-shadow: 0 4px 18px rgba(0, 0, 0, .2);
+  --fiq-green: #148a3a;
+  --fiq-amber: #ca8a12;
+  --fiq-red: #be2020;
+  --fiq-orange: #e8710a;
+  --fiq-gray: #5f6368;
+}
+
+html[data-fiq-active][dark],
+html[data-fiq-active][data-fiq-theme="dark"] {
+  --fiq-surface: var(--yt-spec-menu-background, #282828);
+  --fiq-text: var(--yt-spec-text-primary, #f1f1f1);
+  --fiq-text-2: var(--yt-spec-text-secondary, #aaa);
+  --fiq-border: rgba(255, 255, 255, .2);
+  --fiq-layer: var(--yt-spec-badge-chip-background, rgba(255, 255, 255, .1));
+  --fiq-layer-hover: var(--yt-spec-10-percent-layer, rgba(255, 255, 255, .2));
+  --fiq-cta: var(--yt-spec-call-to-action, #3ea6ff);
+  --fiq-base: var(--yt-spec-base-background, #0f0f0f);
+  --fiq-err: #ff8080;
+  --fiq-shadow: 0 4px 18px rgba(0, 0, 0, .6);
+}
+
+/* ---------- tile chips ---------- */
+
+.fiq-wrap {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  z-index: 100;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+
+.fiq-chip {
+  min-width: 22px;
+  height: 22px;
+  border-radius: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font: 600 12px/1 -apple-system, "Roboto", "Arial", sans-serif;
+  color: #fff;
+  background: rgba(0, 0, 0, .75);
+  cursor: pointer;
+  padding: 0 7px;
+  user-select: none;
+}
+
+.fiq-stick {
+  height: 22px;
+  border-radius: 11px;
+  display: flex;
+  align-items: center;
+  font: 600 11px/1 -apple-system, "Roboto", "Arial", sans-serif;
+  color: #fff;
+  background: rgba(0, 0, 0, .55);
+  padding: 0 7px;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.fiq-chip[data-fiq-state="idle"] { background: rgba(0, 0, 0, .5); }
+.fiq-chip[data-fiq-state="pending"] { background: rgba(0, 0, 0, .6); }
+.fiq-chip[data-fiq-state="low"] { background: rgba(190, 32, 32, .92); }
+.fiq-chip[data-fiq-state="mid"] { background: rgba(202, 138, 18, .92); }
+.fiq-chip[data-fiq-state="high"] { background: rgba(20, 138, 58, .92); }
+.fiq-chip[data-fiq-state="nocap"],
+.fiq-chip[data-fiq-state="error"] { background: rgba(95, 95, 95, .85); }
+.fiq-chip[data-fiq-user="1"] { outline: 2px solid #fff; }
+
+.fiq-spin {
+  display: inline-block;
+  animation: fiq-rot 1s linear infinite;
+}
+
+@keyframes fiq-rot { to { transform: rotate(360deg); } }
+
+/* ---------- tooltip ---------- */
+
+.fiq-tip {
+  position: fixed;
+  z-index: 99999;
+  max-width: 340px;
+  background: var(--fiq-surface, #fff);
+  color: var(--fiq-text, #0f0f0f);
+  border: 1px solid var(--fiq-border, rgba(0, 0, 0, .1));
+  border-radius: 8px;
+  padding: 10px 12px;
+  font: 12px/1.45 -apple-system, "Roboto", "Arial", sans-serif;
+  box-shadow: var(--fiq-shadow, 0 4px 18px rgba(0, 0, 0, .2));
+  pointer-events: none;
+}
+
+.fiq-tip b { color: var(--fiq-text, #0f0f0f); }
+
+/* ---------- rating rows / popover ---------- */
+
+.fiq-rate {
+  position: fixed;
+  z-index: 99999;
+  max-width: 360px;
+  background: var(--fiq-surface, #fff);
+  color: var(--fiq-text, #0f0f0f);
+  border: 1px solid var(--fiq-border, rgba(0, 0, 0, .1));
+  border-radius: 8px;
+  padding: 10px 12px;
+  font: 12px/1.45 -apple-system, "Roboto", "Arial", sans-serif;
+  box-shadow: var(--fiq-shadow, 0 4px 18px rgba(0, 0, 0, .2));
+}
+
+.fiq-rate b {
+  color: var(--fiq-text, #0f0f0f);
+  display: block;
+  margin-right: 16px;
+}
+
+.fiq-rate-close {
+  position: absolute;
+  top: 6px;
+  right: 9px;
+  cursor: pointer;
+  color: var(--fiq-text-2, #606060);
+  font-size: 14px;
+  line-height: 1;
+}
+
+.fiq-rate-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.fiq-rate-row button {
+  min-width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  border: 1px solid var(--fiq-border, rgba(0, 0, 0, .1));
+  background: var(--fiq-layer, rgba(0, 0, 0, .05));
+  color: var(--fiq-text, #0f0f0f);
+  font: 600 11px/1 -apple-system, "Roboto", "Arial", sans-serif;
+  cursor: pointer;
+  padding: 0;
+}
+
+.fiq-rate-row button:hover { background: var(--fiq-layer-hover, rgba(0, 0, 0, .1)); }
+.fiq-rate-row button.fiq-cur { background: rgba(20, 138, 58, .92); border-color: transparent; color: #fff; }
+
+.fiq-axis {
+  flex: none;
+  width: 52px;
+  align-self: center;
+  opacity: .8;
+  font: 600 11px/1 -apple-system, "Roboto", "Arial", sans-serif;
+}
+
+.fiq-err {
+  color: var(--fiq-err, #d93025);
+  margin-top: 6px;
+}
+
+.fiq-saved {
+  color: #1e8e3e;
+  align-self: center;
+  font-size: 12px;
+}
+
+/* ---------- watch panel (replaces the description) ---------- */
+
+.fiq-panel {
+  margin: 4px 0 12px;
+  font-family: "Roboto", "Arial", sans-serif;
+  color: var(--fiq-text, #0f0f0f);
+}
+
+.fiq-panel b { font-size: 1.4rem; font-weight: 500; }
+
+.fiq-panel p {
+  margin: 6px 0 10px;
+  font-size: 1.4rem;
+  line-height: 2rem;
+}
+
+.fiq-scores {
+  color: var(--fiq-text-2, #606060);
+  margin-left: 8px;
+  font-size: 1.2rem;
+}
+
+.fiq-toggle {
+  cursor: pointer;
+  color: var(--fiq-cta, #065fd4);
+  margin-top: 10px;
+  display: inline-block;
+  user-select: none;
+  font-size: 1.2rem;
+  font-weight: 500;
+}
+
+.fiq-btn {
+  border: none;
+  background: var(--fiq-layer, rgba(0, 0, 0, .05));
+  color: var(--fiq-text, #0f0f0f);
+  border-radius: 18px;
+  height: 32px;
+  padding: 0 14px;
+  font: 500 1.3rem/1 "Roboto", "Arial", sans-serif;
+  cursor: pointer;
+  margin: 6px 8px 0 0;
+  vertical-align: middle;
+}
+
+.fiq-btn:hover { background: var(--fiq-layer-hover, rgba(0, 0, 0, .1)); }
+.fiq-btn[disabled] { opacity: .6; cursor: default; }
+
+.fiq-comment {
+  flex: 1 1 100%;
+  width: 100%;
+  min-height: 34px;
+  border-radius: 8px;
+  border: 1px solid var(--fiq-layer-hover, rgba(0, 0, 0, .1));
+  background: transparent;
+  color: var(--fiq-text, #0f0f0f);
+  font: 1.2rem/1.6 "Roboto", "Arial", sans-serif;
+  padding: 6px 10px;
+  outline: none;
+  resize: vertical;
+  box-sizing: border-box;
+  margin-top: 6px;
+}
+
+.fiq-comment::placeholder { color: var(--fiq-text-2, #606060); }
+
+/* panel-scoped rating rows: YouTube chip buttons (the popover keeps its own look) */
+.fiq-panel .fiq-rate-row { gap: 6px; margin-top: 6px; }
+
+.fiq-panel .fiq-rate-row button {
+  min-width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: none;
+  background: var(--fiq-layer, rgba(0, 0, 0, .05));
+  color: var(--fiq-text, #0f0f0f);
+  font: 500 1.2rem/1 "Roboto", "Arial", sans-serif;
+  cursor: pointer;
+  padding: 0 8px;
+}
+
+.fiq-panel .fiq-rate-row button:hover { background: var(--fiq-layer-hover, rgba(0, 0, 0, .1)); }
+
+.fiq-panel .fiq-rate-row button.fiq-cur {
+  background: var(--fiq-text, #0f0f0f);
+  color: var(--fiq-base, #fff);
+}
+
+.fiq-panel .fiq-axis {
+  width: 56px;
+  color: var(--fiq-text-2, #606060);
+  font: 500 1.2rem/1 "Roboto", "Arial", sans-serif;
+}
+
+.fiq-panel .fiq-err { color: #d93025; font-size: 1.2rem; }
+
+/* ---------- fact-check ---------- */
+
+.fiq-trust {
+  display: inline-block;
+  border-radius: 12px;
+  padding: 4px 10px;
+  margin: 6px 6px 4px 0;
+  color: #fff;
+  font: 500 1.2rem/1 "Roboto", "Arial", sans-serif;
+  vertical-align: 1px;
+}
+
+.fiq-trust[data-fiq-band="high"] { background: #1e8e3e; }
+.fiq-trust[data-fiq-band="mid"] { background: #c78a00; }
+.fiq-trust[data-fiq-band="low"] { background: #d93025; }
+
+.fiq-pill {
+  display: inline-block;
+  color: #fff;
+  border-radius: 10px;
+  padding: 3px 9px;
+  margin-right: 8px;
+  font: 500 1.1rem/1.4 "Roboto", "Arial", sans-serif;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+  background: var(--fiq-gray, #5f6368);
+}
+
+/* assessment enum -> color; never a model-supplied color name */
+.fiq-pill[data-fiq-assessment="false"] { background: var(--fiq-red, #d93025); }
+.fiq-pill[data-fiq-assessment="misleading"] { background: var(--fiq-orange, #e8710a); }
+.fiq-pill[data-fiq-assessment="questionable"] { background: var(--fiq-amber, #ca8a12); }
+.fiq-pill[data-fiq-assessment="unverified"] { background: var(--fiq-gray, #5f6368); }
+
+.fiq-pill-row {
+  margin-top: 8px;
+  font-size: 1.3rem;
+  line-height: 1.9rem;
+}
+
+.fiq-pill-detail {
+  margin: 4px 0 6px 16px;
+  color: var(--fiq-text-2, #606060);
+  font-size: 1.3rem;
+  line-height: 1.9rem;
+}
+
+.fiq-fc-ok {
+  color: var(--fiq-text-2, #606060);
+  margin-top: 6px;
+  font-size: 1.3rem;
+}
+
+/* ---------- toast ---------- */
+
+.fiq-toast {
+  position: fixed;
+  z-index: 1000001;
+  left: 50%;
+  bottom: 28px;
+  transform: translateX(-50%);
+  max-width: 520px;
+  box-sizing: border-box;
+  padding: 11px 16px;
+  border-radius: 11px;
+  border: 1px solid rgba(127, 127, 127, .32);
+  background: #202327;
+  color: #f2f2f2;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, .34);
+  font: 1.3rem/1.35 "Roboto", "Arial", sans-serif;
+}
+
+/* ---------- Shorts / live hiding (opt-in via prefs) ---------- */
+
+html[data-fiq-hide-shorts] ytd-rich-item-renderer:has(a[href^="/shorts/"]),
+html[data-fiq-hide-shorts] ytd-rich-section-renderer:has([is-shorts]),
+html[data-fiq-hide-shorts] ytd-rich-section-renderer:has(a[href^="/shorts/"]),
+html[data-fiq-hide-shorts] ytd-rich-section-renderer:has(ytm-shorts-lockup-view-model),
+html[data-fiq-hide-shorts] ytd-reel-shelf-renderer,
+html[data-fiq-hide-shorts] ytd-rich-item-renderer:has(ytd-thumbnail-overlay-time-status-renderer[overlay-style="LIVE"]),
+html[data-fiq-hide-shorts] ytd-rich-item-renderer:has([class*="thumbnail-live"]),
+html[data-fiq-hide-shorts] .fiq-hidden {
+  display: none !important;
+}

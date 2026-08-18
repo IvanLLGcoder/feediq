@@ -1,0 +1,7 @@
+{
+  "background": {
+    "service_worker": "background/main.js"
+  },
+  "host_permissions": ["http://127.0.0.1/*"],
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAv3EHguIfXhi3jRwGVKfU9RY0ZZ2gs2UVQdSyCtKbnLssyJbNIoNI7CVVBX8upI21g8y5O1H6Oe0yq5Nea4YSIuAleNhkOOnJuP1zq/EkXkS/EEroo1AyfOFdKP7V+RsvYRgnG4djhqm4cKoN0BHFe2BH/8AtR5xuIZgMGG08L9ieYyYS8emLpLz6OJw4eCSZQv6CEcnkJCrADfTtrBt+A37ENxmlJ34iBeZbVrvU4pf7Huj/qY6DOapifYgGfjTm4AY3z5w5cqAJ6pjpm20Yjd+oi14SBY6gfLn2ABjMCntcgkv40NM/yWunM92HOw3olT0ebRGRzWvSyixqlZ1LhQIDAQAB"
+}

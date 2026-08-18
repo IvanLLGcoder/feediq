@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>FeedIQ</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <span class="brand">FeedIQ</span>
+    <label class="switch">
+      <input id="enabled" type="checkbox">
+      <span class="switch-label" id="enabled-label">On</span>
+    </label>
+  </header>
+
+  <div class="line">
+    <span id="dot" class="dot" data-state="unknown" aria-hidden="true"></span>
+    <span id="status" class="status">Checking…</span>
+  </div>
+  <p id="detail" class="detail"></p>
+
+  <dl class="bands">
+    <div class="band">
+      <dt>Below your bar</dt>
+      <dd id="band-low">—</dd>
+    </div>
+    <div class="band">
+      <dt>Good from</dt>
+      <dd id="band-good">—</dd>
+    </div>
+  </dl>
+
+  <button id="open-options" class="btn" type="button">Options</button>
+</div>
+<!-- build.mjs bundles popup.js as an IIFE, so this is a classic deferred script -->
+<script src="popup.js" defer></script>
+</body>
+</html>
