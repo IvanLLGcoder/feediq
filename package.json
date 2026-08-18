@@ -1,0 +1,18 @@
+{
+  "name": "feediq",
+  "version": "0.1.0",
+  "description": "An intelligence layer for your YouTube feed — every video graded before you click.",
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "node tools/build.mjs --target=all",
+    "build:chrome": "node tools/build.mjs --target=chrome",
+    "build:firefox": "node tools/build.mjs --target=firefox",
+    "test": "node --test test/",
+    "bridge": "node bridge/server.js --data-dir ./data"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

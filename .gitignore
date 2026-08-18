@@ -1,0 +1,7 @@
+node_modules/
+dist/
+data/
+*.zip
+*.log
+llm-keys.json
+.DS_Store
