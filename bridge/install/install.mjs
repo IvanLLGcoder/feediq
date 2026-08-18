@@ -1,0 +1,300 @@
+// Installs the FeedIQ bridge as a per-user background service.
+//
+//   node bridge/install/install.mjs [--dry-run] [--data-dir <path>]
+//
+// macOS: copies the bridge into the data directory and registers a LaunchAgent.
+// The copy is not cosmetic — launchd-started processes get no TCC grants, so a
+// server.js sitting in ~/Desktop or ~/Documents simply fails to open. The data
+// directory is already the one place the bridge must be able to read and write.
+//
+// Linux: prints a systemd --user unit instead of installing one, because the
+// unit's placement depends on how the user's session is set up.
+import { execFileSync } from 'node:child_process';
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir, userInfo } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, '..', '..');
+const BRIDGE_SRC = path.join(ROOT, 'bridge');
+
+/** launchd job label; also the plist basename. */
+export const LABEL = 'com.feediq.bridge';
+
+/** Directories prepended to the installing shell's PATH for the agent. */
+const FALLBACK_PATH = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'];
+
+/** Bridge sources copied into the data dir. `install/` is deliberately absent. */
+const COPY = ['server.js', 'lib'];
+
+/**
+ * The bridge's default data directory, mirroring SPEC's rule exactly — the
+ * installer must not invent a second answer to this question.
+ * @returns {string}
+ */
+export function defaultDataDir() {
+  if (process.platform === 'darwin') {
+    return path.join(homedir(), 'Library', 'Application Support', 'feediq');
+  }
+  const xdg = process.env.XDG_DATA_HOME;
+  if (xdg && path.isAbsolute(xdg)) return path.join(xdg, 'feediq');
+  return path.join(homedir(), '.local', 'share', 'feediq');
+}
+
+/**
+ * @returns {string} absolute path of the LaunchAgent plist
+ */
+export function plistPath() {
+  return path.join(homedir(), 'Library', 'LaunchAgents', `${LABEL}.plist`);
+}
+
+/**
+ * @param {string[]} argv process.argv.slice(2)
+ * @returns {{dryRun: boolean, dataDir: string, custom: boolean}}
+ */
+export function parseArgs(argv) {
+  let dryRun = false;
+  let dataDir = null;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--dry-run') dryRun = true;
+    else if (arg === '--data-dir') dataDir = argv[++i];
+    else if (arg.startsWith('--data-dir=')) dataDir = arg.slice('--data-dir='.length);
+    else throw new Error(`unknown argument: ${arg}`);
+  }
+  if (dataDir !== null && !dataDir) throw new Error('--data-dir needs a path');
+  return {
+    dryRun,
+    dataDir: dataDir ? path.resolve(dataDir) : defaultDataDir(),
+    custom: Boolean(dataDir),
+  };
+}
+
+/**
+ * Composes the agent's PATH: the installing shell's entries first (that is
+ * where a user-installed `codex` or `claude` usually lives), then the standard
+ * locations launchd would otherwise miss.
+ * @param {string} [shellPath] defaults to process.env.PATH
+ * @returns {string}
+ */
+export function composePath(shellPath = process.env.PATH ?? '') {
+  const seen = new Set();
+  const out = [];
+  for (const entry of [...shellPath.split(':'), ...FALLBACK_PATH]) {
+    const dir = entry.trim();
+    // Reject control characters and relative entries: neither belongs in a
+    // background daemon's PATH, and both would corrupt the plist.
+    if (!dir || !path.isAbsolute(dir) || /[\u0000-\u001f]/.test(dir)) continue;
+    if (seen.has(dir)) continue;
+    seen.add(dir);
+    out.push(dir);
+  }
+  return out.join(':');
+}
+
+/**
+ * @param {string} value
+ * @returns {string} XML text-node-safe value
+ */
+export function xmlEscape(value) {
+  return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+/**
+ * Renders the LaunchAgent plist from the template.
+ * @param {{nodeBin: string, serverJs: string, workingDir: string, agentPath: string,
+ *          logPath: string, extraArgs?: string[]}} vars
+ * @returns {string}
+ */
+export function renderPlist(vars) {
+  const template = readFileSync(path.join(HERE, `${LABEL}.plist.tmpl`), 'utf8');
+  const extra = (vars.extraArgs ?? [])
+    .map((arg) => `    <string>${xmlEscape(arg)}</string>\n`)
+    .join('');
+  const values = {
+    LABEL,
+    NODE_BIN: xmlEscape(vars.nodeBin),
+    SERVER_JS: xmlEscape(vars.serverJs),
+    EXTRA_PROGRAM_ARGUMENTS: extra,
+    WORKING_DIRECTORY: xmlEscape(vars.workingDir),
+    PATH: xmlEscape(vars.agentPath),
+    LOG_PATH: xmlEscape(vars.logPath),
+  };
+  const rendered = template.replace(/\{\{(\w+)\}\}/g, (match, key) =>
+    key in values ? values[key] : match,
+  );
+  const leftover = rendered.match(/\{\{\w+\}\}/g);
+  if (leftover) throw new Error(`plist template has unfilled placeholders: ${leftover.join(', ')}`);
+  return rendered;
+}
+
+/**
+ * @param {string} dataDir
+ * @returns {{dataDir: string, appDir: string, serverJs: string, logPath: string,
+ *            tokenPath: string, nodeBin: string, agentPath: string}}
+ */
+export function plan(dataDir) {
+  const appDir = path.join(dataDir, 'app');
+  return {
+    dataDir,
+    appDir,
+    serverJs: path.join(appDir, 'server.js'),
+    logPath: path.join(dataDir, 'bridge.log'),
+    tokenPath: path.join(dataDir, 'pairing-token'),
+    // Absolute interpreter path: launchd has no shell and no version manager.
+    nodeBin: process.execPath,
+    agentPath: composePath(),
+  };
+}
+
+/**
+ * Copies server.js + lib/ into the data dir, replacing whatever was there.
+ * @param {string} appDir
+ */
+function copyBridge(appDir) {
+  mkdirSync(appDir, { recursive: true, mode: 0o700 });
+  for (const item of COPY) {
+    const from = path.join(BRIDGE_SRC, item);
+    if (!existsSync(from)) throw new Error(`missing bridge/${item} — nothing to install`);
+    cpSync(from, path.join(appDir, item), { recursive: true, force: true });
+  }
+}
+
+/**
+ * @param {string[]} args
+ * @param {{ignoreFailure?: boolean}} [opts]
+ * @returns {boolean} true when the command exited 0
+ */
+function launchctl(args, opts = {}) {
+  try {
+    execFileSync('launchctl', args, { stdio: 'pipe', shell: false });
+    return true;
+  } catch (error) {
+    if (opts.ignoreFailure) return false;
+    throw new Error(`launchctl ${args.join(' ')} failed: ${error.message}`);
+  }
+}
+
+/**
+ * Waits for the bridge's first run to write the pairing token.
+ * @param {string} tokenPath
+ * @param {number} [timeoutMs]
+ * @returns {string|null}
+ */
+function waitForToken(tokenPath, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (existsSync(tokenPath)) {
+      const token = readFileSync(tokenPath, 'utf8').trim();
+      if (token) return token;
+    }
+    // Synchronous poll: the installer is a one-shot script and must not exit
+    // before the agent has had a chance to come up.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+  }
+  return null;
+}
+
+/**
+ * @param {{dryRun: boolean, dataDir: string, custom: boolean}} opts
+ */
+function installMacOS(opts) {
+  const p = plan(opts.dataDir);
+  const extraArgs = opts.custom ? ['--data-dir', opts.dataDir] : [];
+  const plist = renderPlist({ ...p, workingDir: p.dataDir, extraArgs });
+  const target = plistPath();
+
+  if (opts.dryRun) {
+    console.log(`# dry run — nothing written, launchctl not called`);
+    console.log(`# data dir:   ${p.dataDir}`);
+    console.log(`# app dir:    ${p.appDir}`);
+    console.log(`# node:       ${p.nodeBin}`);
+    console.log(`# plist:      ${target}`);
+    for (const item of COPY) {
+      if (!existsSync(path.join(BRIDGE_SRC, item))) console.log(`# WARNING missing bridge/${item}`);
+    }
+    console.log(plist);
+    return;
+  }
+
+  mkdirSync(p.dataDir, { recursive: true, mode: 0o700 });
+  chmodSync(p.dataDir, 0o700);
+  copyBridge(p.appDir);
+  mkdirSync(path.dirname(target), { recursive: true });
+  writeFileSync(target, plist, { mode: 0o644 });
+  chmodSync(target, 0o644);
+
+  const domain = `gui/${userInfo().uid}`;
+  launchctl(['bootout', `${domain}/${LABEL}`], { ignoreFailure: true });
+  launchctl(['bootstrap', domain, target]);
+  launchctl(['kickstart', '-k', `${domain}/${LABEL}`], { ignoreFailure: true });
+
+  console.log(`installed ${LABEL}`);
+  console.log(`  bridge:   ${p.serverJs}`);
+  console.log(`  data dir: ${p.dataDir}`);
+  console.log(`  log:      ${p.logPath}`);
+  console.log(`  health:   curl -s http://127.0.0.1:8490/health`);
+
+  const token = waitForToken(p.tokenPath);
+  if (token) {
+    console.log('');
+    console.log('Pairing token (paste into the extension options page):');
+    console.log(`  ${token}`);
+  } else {
+    console.log('');
+    console.log(`The bridge has not written ${p.tokenPath} yet.`);
+    console.log(`Check ${p.logPath}, then read the token from that file.`);
+  }
+}
+
+/**
+ * @param {{dataDir: string, custom: boolean}} opts
+ */
+function printLinuxInstructions(opts) {
+  const p = plan(opts.dataDir);
+  const extra = opts.custom ? ` --data-dir ${opts.dataDir}` : '';
+  console.log('Linux: FeedIQ does not install a service for you. Run these:');
+  console.log('');
+  console.log(`  mkdir -p ${p.appDir} ~/.config/systemd/user`);
+  console.log(`  cp -R bridge/server.js bridge/lib ${p.appDir}/`);
+  console.log('  cat > ~/.config/systemd/user/feediq-bridge.service <<\'UNIT\'');
+  console.log('  [Unit]');
+  console.log('  Description=FeedIQ bridge');
+  console.log('');
+  console.log('  [Service]');
+  console.log(`  ExecStart=${p.nodeBin} ${p.serverJs} --port 8490${extra}`);
+  console.log(`  WorkingDirectory=${p.dataDir}`);
+  console.log('  Restart=always');
+  console.log('');
+  console.log('  [Install]');
+  console.log('  WantedBy=default.target');
+  console.log('  UNIT');
+  console.log('  systemctl --user enable --now feediq-bridge');
+  console.log('');
+  console.log(`Then read the pairing token from ${p.tokenPath}.`);
+  console.log('No secrets belong in the unit file: the bridge reads its own key files.');
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    const opts = parseArgs(process.argv.slice(2));
+    const major = Number(process.versions.node.split('.')[0]);
+    if (Number.isFinite(major) && major < 24) {
+      throw new Error(`the bridge needs Node >= 24 (this is ${process.versions.node})`);
+    }
+    if (process.platform === 'darwin') installMacOS(opts);
+    else if (process.platform === 'linux') printLinuxInstructions(opts);
+    else throw new Error(`unsupported platform: ${process.platform} (macOS and Linux only)`);
+  } catch (error) {
+    console.error(`install failed: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  }
+}

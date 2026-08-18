@@ -1,0 +1,106 @@
+name: ci
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The hygiene scans run BEFORE `npm ci` on purpose: a leaked key or an
+      # absolute personal path must fail the job without any third-party
+      # install script having executed first.
+      #
+      # Every scan below inverts the usual grep convention: a MATCH is the
+      # failure. `grep` exits 1 when it finds nothing, which is the pass case,
+      # so each step is written as `if grep ...; then exit 1; fi`.
+
+      - name: Secret scan
+        run: |
+          if grep -rInE "(sk-ant-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{32,}|fw_[A-Za-z0-9]{20,})" \
+            --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=dist .; then
+            echo "::error::a string shaped like a real API key is committed (docs and tests must use sk-ant-EXAMPLE-NOT-A-KEY / fw_EXAMPLE)"
+            exit 1
+          fi
+
+      - name: No absolute personal paths
+        # The separator is written as a character class and a path CHARACTER is
+        # required after it, so neither this step nor the docs describing it
+        # match themselves. A plain `git grep` for the literal must stay empty
+        # across the whole repository, this file included.
+        run: |
+          if git grep -nE -e '/Users[/][A-Za-z0-9._~-]'; then
+            echo "::error::an absolute home path was committed — personal paths belong in docs/local/ (gitignored)"
+            exit 1
+          fi
+
+      - name: No permission-bypass CLI flags
+        # SPEC.md is excepted: it names the banned flags in order to ban them.
+        # Here each separator is a bracket expression, so this step does not
+        # contain the literals it forbids and needs no exception of its own.
+        run: |
+          if git grep -nE -e '--dangerously[-]skip-permissions' -e '--permission[-]mode' \
+            -e '--add[-]dir' -e '--full[-]auto' -e 'danger[-]full-access' \
+            -- . ':!docs/SPEC.md'; then
+            echo "::error::a banned CLI permission-bypass flag is present"
+            exit 1
+          fi
+
+      - name: No HTML injection sinks in extension code
+        run: |
+          if git grep -nE -e 'innerHTML' -e 'insertAdjacentHTML' -- extension/src; then
+            echo "::error::model output is untrusted — build DOM with textContent only"
+            exit 1
+          fi
+
+      - name: No retired grading-axis names
+        run: |
+          if git grep -inE -e '\bslop\b' -e 'brain[ -]?rot' -e '\busefulness\b' -e '\bdensity\b' \
+            -- . ':!docs/SPEC.md' ':!.github/workflows/ci.yml'; then
+            echo "::error::use the public axis names: insight, depth, craft, novelty"
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - run: npm ci
+
+      - name: Syntax check every source file
+        run: |
+          for f in $(git ls-files '*.js' '*.mjs'); do
+            node --check "$f" || exit 1
+          done
+
+      - name: Test
+        run: npm test
+        env:
+          # Fail closed: no provider binary may be spawned and no outbound
+          # request may leave 127.0.0.1 during CI.
+          FEEDIQ_OFFLINE: '1'
+          FEEDIQ_TEST: '1'
+
+      - name: Icons
+        run: node tools/gen-icons.mjs
+
+      - name: Build
+        run: node tools/build.mjs --target=all
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: feediq-extension-zips
+          path: dist/*.zip
+          if-no-files-found: error

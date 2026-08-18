@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Rendered by bridge/install/install.mjs, which substitutes the double brace
+  placeholders below. Comments here must stay free of double hyphens (illegal
+  inside XML comments) and of placeholder syntax (it would be substituted).
+
+  NO SECRETS EVER GO IN HERE. A LaunchAgent plist is world readable (0644) and
+  gets swept into Time Machine and iCloud backups; the pairing token lives in
+  the data dir as pairing-token (0600) and API keys as llm-keys.json (0600).
+  The bridge reads both itself.
+
+  The port is hard coded to 8490 to match DEFAULT_BRIDGE_PORT in
+  extension/src/shared/constants.js and the bridge's own default; a test greps
+  both files for that number, so change them together or not at all.
+
+  PATH is set explicitly because launchd hands a job only the system
+  directories, where neither codex nor claude (the default providers) is found.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{{LABEL}}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{{NODE_BIN}}</string>
+    <string>{{SERVER_JS}}</string>
+    <string>--port</string>
+    <string>8490</string>
+{{EXTRA_PROGRAM_ARGUMENTS}}  </array>
+  <key>WorkingDirectory</key>
+  <string>{{WORKING_DIRECTORY}}</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>{{PATH}}</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>StandardOutPath</key>
+  <string>{{LOG_PATH}}</string>
+  <key>StandardErrorPath</key>
+  <string>{{LOG_PATH}}</string>
+</dict>
+</plist>
