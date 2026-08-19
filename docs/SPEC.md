@@ -169,7 +169,8 @@ export const ERR = { UNREACHABLE:'UNREACHABLE', HTTP:'HTTP',
 - **Privilege split by sender**: requests from a sender with `sender.tab` set
   (content scripts) may use only GRADES/GRADE/RATE/INTEREST/FACTCHECK/
   TRANSCRIPT. SETTINGS and HEALTH-with-token are accepted only when
-  `sender.tab === undefined` and `sender.url` starts with
+  `sender.url` is the extension's own origin (NOT keyed on `sender.tab` —
+  the options page runs in a real tab via options_ui.open_in_tab) and starts with
   `runtime.getURL('options/')` or `runtime.getURL('popup/')`.
 - The background attaches `X-FeedIQ-Token` (pairing token from
   `storage.local`; it is a local-bridge authenticator, not an API key) and

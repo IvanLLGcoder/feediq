@@ -89,12 +89,15 @@ function checkRoute(route, sender) {
   const path = raw;
   if (!ROUTE_PATHS.has(path)) return { ok: false, error: `route not allowed: ${raw}` };
 
-  // Content scripts always have sender.tab; extension pages never do.
+  // The options page runs inside a real tab (options_ui.open_in_tab), so
+  // tab presence cannot be the discriminator. The sender URL is: the browser
+  // sets it, content scripts report the page's https:// URL, and only the
+  // extension's own pages report a moz/chrome-extension://<own-id>/ URL.
+  if (isExtensionPageSender(sender)) return { ok: true, path };
   if (sender && sender.tab) {
     if (!CONTENT_ROUTES.has(path)) return { ok: false, error: `route not permitted for content scripts: ${path}` };
     return { ok: true, path };
   }
-  if (isExtensionPageSender(sender)) return { ok: true, path };
   return { ok: false, error: 'sender not permitted' };
 }
 

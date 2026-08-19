@@ -148,7 +148,13 @@ export const CONTENT_SENDER = Object.freeze({
   url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
 });
 
-/** A sender that looks like the extension's own options page. */
+/**
+ * A sender that looks like the extension's own options page. It HAS a tab:
+ * options_ui.open_in_tab means the page runs in a real tab, so privilege
+ * must be decided by the URL, never by tab presence (regression: the live
+ * options page was refused /health because the old check keyed on tab).
+ */
 export const OPTIONS_SENDER = Object.freeze({
+  tab: { id: 12 },
   url: 'chrome-extension://testfeediqid/options/options.html',
 });

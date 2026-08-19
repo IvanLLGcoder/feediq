@@ -177,6 +177,16 @@ test('a content-script sender may not use SETTINGS or HEALTH', async () => {
   });
 });
 
+test('the options page keeps SETTINGS/HEALTH access even though it runs in a tab', async () => {
+  // options_ui.open_in_tab gives the sender a real tab; the URL, not tab
+  // presence, is what grants extension-page privilege.
+  await withWiring({ sender: OPTIONS_SENDER }, async () => {
+    const health = await rawPort().ask('h1', ROUTES.HEALTH, 'GET', null);
+    assert.equal(health.ok, true, health.error);
+    assert.equal(health.status, 200);
+  });
+});
+
 test('an unknown sender (neither tab nor extension page) is refused', async () => {
   await withWiring({ sender: { url: 'https://evil.example/' } }, async () => {
     const reply = await rawPort().ask('e1', ROUTES.GRADES, 'POST', { ids: [] });
