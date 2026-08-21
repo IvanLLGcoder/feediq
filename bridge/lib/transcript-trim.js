@@ -39,7 +39,8 @@ export function countWords(text) {
  * Normalize and, if needed, sample a transcript down to the prompt budget.
  * @param {unknown} raw
  * @param {{maxWords?: number, maxChars?: number}} [options]
- * @returns {{text: string, words: number, sampled: boolean}}
+ * @returns {{normalizedText: string, promptText: string, originalWords: number,
+ *   promptWords: number, sampled: boolean}}
  */
 export function trimTranscript(raw, { maxWords = MAX_PROMPT_WORDS, maxChars = MAX_TRANSCRIPT_CHARS } = {}) {
   const text = normalizeWhitespace(raw);
@@ -47,7 +48,13 @@ export function trimTranscript(raw, { maxWords = MAX_PROMPT_WORDS, maxChars = MA
     throw Object.assign(new Error(`transcript exceeds ${maxChars} characters`), { status: 400 });
   const words = text ? text.split(' ') : [];
   if (words.length <= maxWords)
-    return { text, words: words.length, sampled: false };
+    return {
+      normalizedText: text,
+      promptText: text,
+      originalWords: words.length,
+      promptWords: words.length,
+      sampled: false,
+    };
   // Head-and-tail sample sized so the result lands exactly on the budget: a
   // second pass therefore finds it already within budget and changes nothing.
   const budget = maxWords - MARKER_WORDS;
@@ -58,5 +65,11 @@ export function trimTranscript(raw, { maxWords = MAX_PROMPT_WORDS, maxChars = MA
     TRIM_MARKER,
     words.slice(words.length - tail).join(' '),
   ].join(' ');
-  return { text: sampledText, words: maxWords, sampled: true };
+  return {
+    normalizedText: text,
+    promptText: sampledText,
+    originalWords: words.length,
+    promptWords: maxWords,
+    sampled: true,
+  };
 }

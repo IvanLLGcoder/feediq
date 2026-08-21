@@ -34,10 +34,13 @@ import {
   hasCurrentTranscript, isCurrentGrade, makeNonce, parseGrade, resolveDuration,
 } from './lib/grades.js';
 import {
-  FACTCHECK_SCHEMA, buildFactcheckPrompt, factcheckPayload, parseFactcheck,
+  FACTCHECK_SCHEMA, FACTCHECK_VERSION, buildFactcheckPrompt, factcheckPayload, parseFactcheck,
 } from './lib/factcheck.js';
 import { createProfileStore } from './lib/profile.js';
-import { createProviderRouter, strictRetry } from './lib/providers/index.js';
+import {
+  FACTCHECK_TIMEOUT_MS, GRADE_TIMEOUT_MS, createProviderRouter,
+  remainingAttemptTimeout, strictRetry,
+} from './lib/providers/index.js';
 
 /** Mirrors DEFAULT_BRIDGE_PORT in extension/src/shared/constants.js. */
 export const DEFAULT_PORT = 8490;
@@ -54,6 +57,13 @@ const FACTCHECK_CONCURRENCY = 1;
 const NEW_GRADES_PER_WINDOW = 30;
 const NEW_GRADE_WINDOW_MS = 5 * 60 * 1000;
 const VIDEO_ID_RE = /^[\w-]{11}$/;
+
+// Client deadlines are 180 s / 600 s. Bridge work stops earlier so parsing,
+// SQLite and the HTTP response cannot race the client's AbortController.
+export const GRADE_REQUEST_BUDGET_MS = 170000;
+export const FACTCHECK_REQUEST_BUDGET_MS = 570000;
+const GRADE_FINALIZE_HEADROOM_MS = 5000;
+const FACTCHECK_FINALIZE_HEADROOM_MS = 15000;
 
 const requestError = (message, status = 400) => Object.assign(new Error(message), { status });
 
@@ -255,13 +265,13 @@ export async function start(options = {}) {
       }
       if (text == null) throw requestError('transcript must be a string or {text, segments?}');
       const trimmed = trimTranscript(text);
-      if (trimmed.text.length < MIN_TRANSCRIPT_CHARS)
+      if (trimmed.normalizedText.length < MIN_TRANSCRIPT_CHARS)
         throw requestError('transcript missing or too short');
       return trimmed;
     }
     if (hasCurrentTranscript(row)) {
       const trimmed = trimTranscript(row.transcript);
-      if (trimmed.text.length >= MIN_TRANSCRIPT_CHARS) return trimmed;
+      if (trimmed.normalizedText.length >= MIN_TRANSCRIPT_CHARS) return trimmed;
     }
     throw requestError('transcript missing and none stored for this video');
   };
@@ -283,12 +293,20 @@ export async function start(options = {}) {
 
   // ---------- grading ------------------------------------------------------
 
-  const runGrade = (meta, priority) => gradeLimiter.run(() => strictRetry({
+  const runGrade = (meta, priority, deadline) => gradeLimiter.run(() => strictRetry({
     run: (strict) => providers.runLLM(
       // Fresh nonce per attempt: a retry must not reuse a fence the previous
       // reply may have echoed.
       buildPrompt({ ...meta, nonce: makeNonce() }, strict),
-      { task: 'grade', schema: GRADE_SCHEMA },
+      {
+        task: 'grade',
+        schema: GRADE_SCHEMA,
+        timeoutMs: remainingAttemptTimeout(deadline, {
+          maxMs: GRADE_TIMEOUT_MS,
+          headroomMs: GRADE_FINALIZE_HEADROOM_MS,
+          label: `grade ${meta.videoId}`,
+        }),
+      },
     ),
     parse: parseGrade,
     label: `grade ${meta.videoId}`,
@@ -296,7 +314,7 @@ export async function start(options = {}) {
   }), { priority, key: `grade:${meta.videoId}` });
 
   const gradeVideo = async ({
-    videoId, title, channel, durationSec, transcript, segments, priority,
+    videoId, title, channel, durationSec, transcript, segments, priority, deadline,
   }) => {
     const existing = store.getGrade(videoId);
     if (isCurrentGrade(existing)) return payloadFor(existing, true);
@@ -319,7 +337,7 @@ export async function start(options = {}) {
       const safeChannel = channel ?? existing?.channel ?? null;
       const duration = resolveDuration({ durationSec, segments });
       const startedAt = Date.now();
-      log(`grading ${videoId}${titleForLog(safeTitle)} (${content.words} words, `
+      log(`grading ${videoId}${titleForLog(safeTitle)} (${content.originalWords} words, `
         + `${duration ? `${Math.round(duration)}s` : 'duration unknown'})`);
       let graded;
       try {
@@ -328,11 +346,11 @@ export async function start(options = {}) {
           title: safeTitle,
           channel: safeChannel,
           durationSec: duration,
-          transcriptText: content.text,
-          transcriptWords: content.words,
+          transcriptText: content.promptText,
+          transcriptWords: content.originalWords,
           profile: profile.read(),
           interests: profile.interests(),
-        }, priority);
+        }, priority, deadline);
       } catch (error) {
         // A provider that cannot even be reached (missing binary, missing key)
         // spent nothing, so the slot goes back: a misconfigured bridge must not
@@ -355,8 +373,8 @@ export async function start(options = {}) {
         tldr: graded.tldr,
         lang: graded.lang || null,
         model: settings.modelLabel(),
-        transcript: content.text,
-        transcriptWords: content.words,
+        transcript: content.normalizedText,
+        transcriptWords: content.originalWords,
         transcriptVersion: TRANSCRIPT_VERSION,
         gradeVersion: GRADE_VERSION,
         gradedAt: new Date().toISOString(),
@@ -375,7 +393,7 @@ export async function start(options = {}) {
 
   // ---------- fact-check ---------------------------------------------------
 
-  const factcheckVideo = async ({ videoId }) => {
+  const factcheckVideo = async ({ videoId, deadline }) => {
     const cached = factcheckPayload(store.getFactcheck(videoId));
     if (cached) return cached;
     if (inflightFactchecks.has(videoId)) return inflightFactchecks.get(videoId);
@@ -384,16 +402,24 @@ export async function start(options = {}) {
       const row = store.getGrade(videoId);
       const content = resolveTranscript(null, row);
       const startedAt = Date.now();
-      log(`fact-checking ${videoId}${titleForLog(row?.title)} (${content.words} words)`);
+      log(`fact-checking ${videoId}${titleForLog(row?.title)} (${content.originalWords} words)`);
       const checked = await factcheckLimiter.run(() => strictRetry({
         run: (strict) => providers.runLLM(
           buildFactcheckPrompt({
             title: row?.title ?? null,
             channel: row?.channel ?? null,
-            transcriptText: content.text,
+            transcriptText: content.promptText,
             nonce: makeNonce(),
           }, strict),
-          { task: 'factcheck', schema: FACTCHECK_SCHEMA },
+          {
+            task: 'factcheck',
+            schema: FACTCHECK_SCHEMA,
+            timeoutMs: remainingAttemptTimeout(deadline, {
+              maxMs: FACTCHECK_TIMEOUT_MS,
+              headroomMs: FACTCHECK_FINALIZE_HEADROOM_MS,
+              label: `fact-check ${videoId}`,
+            }),
+          },
         ),
         parse: parseFactcheck,
         label: `fact-check ${videoId}`,
@@ -401,7 +427,7 @@ export async function start(options = {}) {
       }), { priority: 'interactive', key: `factcheck:${videoId}` });
       const checkedAt = new Date().toISOString();
       const model = settings.modelLabel();
-      store.putFactcheck(videoId, JSON.stringify(checked), model, checkedAt);
+      store.putFactcheck(videoId, JSON.stringify(checked), model, checkedAt, FACTCHECK_VERSION);
       log(`fact-checked ${videoId}: trust ${checked.trust}, ${checked.issues.length} issues `
         + `in ${Math.round((Date.now() - startedAt) / 1000)}s`);
       return { videoId, ...checked, model, checkedAt, cached: false };
@@ -531,6 +557,7 @@ export async function start(options = {}) {
       }
 
       if (req.method === 'POST' && route === '/grade') {
+        const deadline = Date.now() + GRADE_REQUEST_BUDGET_MS;
         const body = await readBody(req);
         requireVideoId(body.videoId);
         if (body.priority != null && !['interactive', 'background'].includes(body.priority))
@@ -550,6 +577,7 @@ export async function start(options = {}) {
           transcript: body.transcript,
           segments,
           priority: body.priority || 'background',
+          deadline,
         }), origin);
       }
 
@@ -615,13 +643,14 @@ export async function start(options = {}) {
       }
 
       if (req.method === 'POST' && route === '/factcheck') {
+        const deadline = Date.now() + FACTCHECK_REQUEST_BUDGET_MS;
         const body = await readBody(req);
         requireVideoId(body.videoId);
         if (!settings.isCliProvider())
           return send(res, 409, {
             error: 'fact-check needs a CLI provider (Codex or Claude Code)',
           }, origin);
-        return send(res, 200, await factcheckVideo({ videoId: body.videoId }), origin);
+        return send(res, 200, await factcheckVideo({ videoId: body.videoId, deadline }), origin);
       }
 
       if (req.method === 'GET' && route === '/settings')

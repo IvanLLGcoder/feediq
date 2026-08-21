@@ -115,6 +115,7 @@ export function parseFactcheck(text) {
  */
 export function factcheckPayload(row) {
   if (!row) return null;
+  if (row.factcheckVersion !== FACTCHECK_VERSION) return null;
   let parsed;
   try { parsed = JSON.parse(row.json); }
   catch { return null; } // malformed row -> miss, re-runs

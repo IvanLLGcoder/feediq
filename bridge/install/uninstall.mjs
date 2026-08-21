@@ -35,12 +35,45 @@ export function parseArgs(argv) {
 }
 
 /**
- * @param {{dryRun: boolean, purge: boolean, dataDir: string}} opts
+ * Is a bootout failure the one harmless case: the service is already absent?
+ * @param {any} error
+ * @returns {boolean}
  */
-function uninstallMacOS(opts) {
+export function isServiceNotFound(error) {
+  const detail = `${error?.stderr || ''}\n${error?.message || ''}`;
+  return /boot-out failed:\s*3:\s*no such process/i.test(detail)
+    || /could not find service/i.test(detail)
+    || /service[^\n]*not found/i.test(detail);
+}
+
+/**
+ * Stop the service, ignoring only launchctl's recognized absent-service result.
+ * @param {string} service
+ * @param {typeof execFileSync} [exec]
+ * @returns {boolean} true when stopped, false when it was already absent
+ */
+export function bootoutService(service, exec = execFileSync) {
+  try {
+    exec('launchctl', ['bootout', service], { encoding: 'utf8', stdio: 'pipe', shell: false });
+    return true;
+  } catch (error) {
+    if (isServiceNotFound(error)) return false;
+    const stderr = String(error?.stderr || '').trim();
+    throw new Error(`launchctl bootout failed: ${stderr || error?.message || 'unknown error'}`);
+  }
+}
+
+/**
+ * @param {{dryRun: boolean, purge: boolean, dataDir: string}} opts
+ * @param {{bootout?: typeof bootoutService, remove?: typeof rmSync,
+ *   target?: string, uid?: number}} [deps]
+ */
+export function uninstallMacOS(opts, deps = {}) {
   const p = plan(opts.dataDir);
-  const target = plistPath();
-  const domain = `gui/${userInfo().uid}`;
+  const target = deps.target ?? plistPath();
+  const domain = `gui/${deps.uid ?? userInfo().uid}`;
+  const bootout = deps.bootout ?? bootoutService;
+  const remove = deps.remove ?? rmSync;
   const steps = [
     `launchctl bootout ${domain}/${LABEL}`,
     `rm ${target}`,
@@ -54,14 +87,12 @@ function uninstallMacOS(opts) {
     return;
   }
 
-  try {
-    execFileSync('launchctl', ['bootout', `${domain}/${LABEL}`], { stdio: 'pipe', shell: false });
-  } catch {
-    // Not loaded (or never installed) is the desired end state either way.
-  }
-  rmSync(target, { force: true });
-  rmSync(p.appDir, { recursive: true, force: true });
-  if (opts.purge) rmSync(p.dataDir, { recursive: true, force: true });
+  // This runs before any deletion: permissions and launchd failures must leave
+  // the plist and installed bridge intact for diagnosis and a safe retry.
+  bootout(`${domain}/${LABEL}`);
+  remove(target, { force: true });
+  remove(p.appDir, { recursive: true, force: true });
+  if (opts.purge) remove(p.dataDir, { recursive: true, force: true });
 
   console.log(`removed ${LABEL}`);
   if (!opts.purge && existsSync(p.dataDir)) {

@@ -25,7 +25,8 @@ import { applyMigrations } from './migrations.js';
  * @property {(videoId: string, title: string|null, addedAt: string) => void} putInterest
  * @property {(limit?: number) => {title: string}[]} recentInterests
  * @property {(videoId: string) => any} getFactcheck
- * @property {(videoId: string, json: string, model: string, checkedAt: string) => void} putFactcheck
+ * @property {(videoId: string, json: string, model: string, checkedAt: string,
+ *   factcheckVersion: number) => void} putFactcheck
  * @property {() => void} harden
  * @property {() => void} close
  */
@@ -75,7 +76,7 @@ export function openDatabase(dataDir) {
     WHERE title IS NOT NULL AND title <> '' ORDER BY addedAt DESC LIMIT ?`);
   const qGetFactcheck = db.prepare('SELECT * FROM factchecks WHERE videoId = ?');
   const qPutFactcheck = db.prepare(`INSERT OR REPLACE INTO factchecks
-    (videoId, json, model, checkedAt) VALUES (?, ?, ?, ?)`);
+    (videoId, json, model, checkedAt, factcheckVersion) VALUES (?, ?, ?, ?, ?)`);
 
   return {
     db,
@@ -109,8 +110,8 @@ export function openDatabase(dataDir) {
     },
     recentInterests: (limit = 15) => qRecentInterests.all(limit),
     getFactcheck: (videoId) => qGetFactcheck.get(videoId) ?? null,
-    putFactcheck(videoId, json, model, checkedAt) {
-      qPutFactcheck.run(videoId, json, model, checkedAt);
+    putFactcheck(videoId, json, model, checkedAt, factcheckVersion) {
+      qPutFactcheck.run(videoId, json, model, checkedAt, factcheckVersion);
       harden();
     },
     harden,
