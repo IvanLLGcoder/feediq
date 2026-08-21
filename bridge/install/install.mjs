@@ -12,10 +12,14 @@
 import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
+  closeSync,
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readdirSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
@@ -175,6 +179,35 @@ function copyBridge(appDir) {
 }
 
 /**
+ * Harden an installed source tree without following symlinks outside it.
+ * Regular files are private; directories remain traversable only by the user.
+ * @param {string} root
+ */
+function hardenTree(root) {
+  const stat = lstatSync(root);
+  if (stat.isSymbolicLink()) return;
+  if (stat.isDirectory()) {
+    chmodSync(root, 0o700);
+    for (const name of readdirSync(root)) hardenTree(path.join(root, name));
+    return;
+  }
+  if (stat.isFile()) chmodSync(root, 0o600);
+}
+
+/**
+ * Copy and harden every installer-owned data-dir artifact. launchd opens its
+ * log itself, so it must exist privately before the job is bootstrapped.
+ * @param {{appDir: string, launchdLogPath: string}} paths
+ */
+export function installBridgeFiles({ appDir, launchdLogPath }) {
+  copyBridge(appDir);
+  hardenTree(appDir);
+  const fd = openSync(launchdLogPath, 'a', 0o600);
+  closeSync(fd);
+  chmodSync(launchdLogPath, 0o600);
+}
+
+/**
  * @param {string[]} args
  * @param {{ignoreFailure?: boolean}} [opts]
  * @returns {string|null} captured stdout, or null for an ignored failure
@@ -291,7 +324,7 @@ async function installMacOS(opts) {
 
   mkdirSync(p.dataDir, { recursive: true, mode: 0o700 });
   chmodSync(p.dataDir, 0o700);
-  copyBridge(p.appDir);
+  installBridgeFiles(p);
   mkdirSync(path.dirname(target), { recursive: true });
   writeFileSync(target, plist, { mode: 0o644 });
   chmodSync(target, 0o644);

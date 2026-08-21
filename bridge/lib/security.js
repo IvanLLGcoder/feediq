@@ -44,8 +44,10 @@ export function redactSecrets(input) {
   }
   for (const [name, value] of Object.entries(process.env))
     if (/API_KEY$/.test(name) && value) secrets.push(value);
-  for (const secret of secrets)
-    if (secret.length >= 8) out = out.split(secret).join('[redacted]');
+  // Registered values are confirmed credentials, not heuristic candidates.
+  // Redact them regardless of length: degraded log readability for an unusual
+  // short key is safer than letting an accepted credential escape verbatim.
+  for (const secret of secrets) out = out.split(secret).join('[redacted]');
   // Catch-all for keys we never stored (pasted into a request, echoed by a provider).
   return out.replace(/\b(sk-ant-|sk-|fw_)[A-Za-z0-9_-]{16,}/g, '[redacted]');
 }

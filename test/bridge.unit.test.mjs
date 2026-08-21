@@ -10,7 +10,7 @@ import {
   AXES, DEFAULT_CONFIDENCE, GRADE_VERSION, PRESENTATION_CONFIDENCE_THRESHOLD,
   TRANSCRIPT_VERSION, buildPrompt, clampConfidence, computeIq, dataBlock,
   durationFromSegments, extractJson, gradeContentHash, gradePayload, hasCurrentTranscript,
-  isCurrentGrade, makeNonce, parseGrade, resolveDuration,
+  isCurrentGrade, makeNonce, normalizeDurationSec, parseGrade, resolveDuration,
 } from '../bridge/lib/grades.js';
 import {
   CAPS, clampScore, fingerprint, isAllowedOrigin, PINNED_CHROME_ORIGIN, redactSecrets,
@@ -320,7 +320,7 @@ test('isCurrentGrade is the single freshness predicate', () => {
   assert.equal(isCurrentGrade(freshRow(), freshRow()), true);
 });
 
-test('content identity includes transcript, title, channel and word count only', () => {
+test('content identity includes every prompt-driving content field, including duration', () => {
   const row = freshRow();
   assert.notEqual(gradeContentHash({ ...row, transcript: 'changed words' }), row.contentHash);
   assert.notEqual(gradeContentHash({ ...row, title: 'Changed title' }), row.contentHash);
@@ -328,7 +328,13 @@ test('content identity includes transcript, title, channel and word count only',
   assert.notEqual(gradeContentHash({ ...row, transcriptWords: 3 }), row.contentHash);
   assert.equal(gradeContentHash({ ...row, profile: 'changed profile' }), row.contentHash);
   assert.equal(gradeContentHash({ ...row, interests: ['new hint'] }), row.contentHash);
-  assert.equal(gradeContentHash({ ...row, durationSec: 999 }), row.contentHash);
+  assert.notEqual(gradeContentHash({ ...row, durationSec: 999 }), row.contentHash);
+  assert.equal(
+    gradeContentHash({ ...row, durationSec: 600.0004 }),
+    gradeContentHash({ ...row, durationSec: 600 }),
+    'duration identity uses the prompt normalization',
+  );
+  assert.equal(normalizeDurationSec(600.0006), 600.001);
   assert.equal(gradeContentHash({ ...row, title: 'A   title' }), row.contentHash,
     'metadata normalization must match the prompt');
 });
@@ -394,6 +400,14 @@ test('redactSecrets removes registered secrets and key-shaped strings', () => {
   } finally { unregister(); }
   assert.equal(redactSecrets(`still ${secret}`).includes(secret), true,
     'unregistering must actually remove the source');
+});
+
+test('redactSecrets never exempts a registered credential by length', () => {
+  const secret = 'abc1234';
+  const unregister = registerSecretSource(() => [secret]);
+  try {
+    assert.equal(redactSecrets(`provider echoed ${secret}`), 'provider echoed [redacted]');
+  } finally { unregister(); }
 });
 
 test('safeEqual and fingerprint behave as the pairing/key primitives require', () => {
@@ -494,6 +508,7 @@ test('migrations are idempotent over a populated legacy database and preserve it
     const gradeColumns = db.prepare('PRAGMA table_info(grades)').all();
     assert.equal(gradeColumns.filter((row) => row.name === 'contentHash').length, 1);
     assert.equal(gradeColumns.filter((row) => row.name === 'confidence').length, 1);
+    assert.equal(gradeColumns.filter((row) => row.name === 'durationSec').length, 1);
     const feedbackColumns = db.prepare('PRAGMA table_info(feedback)').all();
     assert.equal(feedbackColumns.filter((row) => row.name === 'contentHash').length, 1);
     const factcheckColumns = db.prepare('PRAGMA table_info(factchecks)').all();
@@ -505,6 +520,8 @@ test('migrations are idempotent over a populated legacy database and preserve it
     assert.equal(history[0].modelInsight, 8);
     assert.equal(history[0].contentHash, null,
       'migration must not invent an unknowable content identity');
+    assert.equal(history[0].identityMatched, null,
+      'migration must not claim a legacy identity matched');
     assert.throws(() => db.exec('UPDATE ratingHistory SET comment = \'rewritten\''),
       /append-only/);
     assert.throws(() => db.exec('DELETE FROM ratingHistory'), /append-only/);
@@ -529,6 +546,25 @@ test('a real additive migration failure rolls back and never advances user_versi
   assert.equal(calls.at(-1), 'ROLLBACK');
   assert.equal(calls.some((sql) => sql.startsWith('PRAGMA user_version =')), false);
   assert.equal(calls.includes('COMMIT'), false);
+});
+
+test('a schema-only upgrade does not replay an older rating data migration', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    applyMigrations(db);
+    const hash = '0'.repeat(64);
+    db.prepare(`INSERT INTO feedback
+      (videoId, gradeVersion, transcriptVersion, contentHash, ratedAt)
+      VALUES (?, ?, ?, ?, ?)`).run('TESTschema1', 1, 1, hash, '2026-01-01T00:00:00.000Z');
+    db.prepare(`INSERT INTO ratingHistory
+      (videoId, gradeVersion, transcriptVersion, contentHash, identityMatched, ratedAt)
+      VALUES (?, ?, ?, ?, ?, ?)`).run(
+      'TESTschema1', 1, 1, hash, 1, '2026-01-01T00:00:00.000Z',
+    );
+    db.exec('PRAGMA user_version = 3');
+    applyMigrations(db);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM ratingHistory').get().n, 1);
+  } finally { db.close(); }
 });
 
 // --------------------------------------------------------------- installers ---

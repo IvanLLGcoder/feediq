@@ -95,15 +95,28 @@ export function durationFromSegments(segments) {
 }
 
 /**
+ * Stable duration representation shared by prompting, persistence and hashing.
+ * Millisecond precision is ample for transcript timestamps and avoids cache
+ * churn from insignificant floating-point tails.
+ * @param {unknown} value
+ * @returns {number|null}
+ */
+export function normalizeDurationSec(value) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric) || numeric <= 0) return null;
+  return Math.round(numeric * 1000) / 1000;
+}
+
+/**
  * Duration fallback chain: explicit duration, else the last segment timestamp,
  * else null - in which case the pace line is omitted rather than guessed.
  * @param {{durationSec?: number|null, segments?: {t?: number}[]}} input
  * @returns {number|null}
  */
 export function resolveDuration({ durationSec, segments }) {
-  const explicit = Number(durationSec);
-  if (Number.isFinite(explicit) && explicit > 0) return explicit;
-  return durationFromSegments(segments);
+  const explicit = normalizeDurationSec(durationSec);
+  if (explicit !== null) return explicit;
+  return normalizeDurationSec(durationFromSegments(segments));
 }
 
 /**
@@ -248,12 +261,12 @@ export function clampConfidence(value) {
 }
 
 /**
- * Stable identity of exactly the content fields named by the cache contract.
+ * Stable identity of exactly the prompt-driving content fields.
  * Title/channel use the same sanitization as buildPrompt, so two inputs that
- * render identically do not cause a needless miss. Profile, interests,
- * duration and video id are deliberately absent.
+ * render identically do not cause a needless miss. Duration uses the same
+ * normalized value as the prompt. Profile, interests and video id are absent.
  * @param {{transcript?: string, transcriptText?: string, transcriptWords?: number,
- *   title?: string|null, channel?: string|null}} input
+ *   title?: string|null, channel?: string|null, durationSec?: number|null}} input
  * @returns {string}
  */
 export function gradeContentHash(input) {
@@ -266,6 +279,7 @@ export function gradeContentHash(input) {
     sanitizeLine(input?.title, 500) || '',
     sanitizeLine(input?.channel, 300) || '',
     words,
+    normalizeDurationSec(input?.durationSec),
   ];
   return createHash('sha256').update(JSON.stringify(identity)).digest('hex');
 }
@@ -375,6 +389,8 @@ export function gradePayload(row, { cached, userScores = null }) {
     userScores: userScores && Object.keys(userScores).length ? userScores : null,
     model: row.model ?? null,
     gradeVersion: row.gradeVersion,
+    transcriptVersion: row.transcriptVersion,
+    contentHash: row.contentHash,
     cached,
   };
 }

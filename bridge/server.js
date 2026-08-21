@@ -320,17 +320,23 @@ export async function start(options = {}) {
     const content = resolveTranscript(transcript, existing);
     const safeTitle = title ?? existing?.title ?? null;
     const safeChannel = channel ?? existing?.channel ?? null;
+    // Preserve known duration when a later stored-transcript request omits it,
+    // but let new explicit/segment evidence replace it and invalidate the hash.
+    const duration = resolveDuration({ durationSec, segments })
+      ?? resolveDuration({ durationSec: existing?.durationSec });
     const contentHash = gradeContentHash({
       transcriptText: content.normalizedText,
       transcriptWords: content.originalWords,
       title: safeTitle,
       channel: safeChannel,
+      durationSec: duration,
     });
     const currentContent = {
       transcript: content.normalizedText,
       transcriptWords: content.originalWords,
       title: safeTitle,
       channel: safeChannel,
+      durationSec: duration,
     };
     if (isCurrentGrade(existing, currentContent)) return payloadFor(existing, true);
     const inflightKey = `${videoId}:${contentHash}`;
@@ -348,7 +354,6 @@ export async function start(options = {}) {
           requestError('too many new videos graded recently', 429),
           { retryAfter: budget.retryAfter },
         );
-      const duration = resolveDuration({ durationSec, segments });
       const startedAt = Date.now();
       log(`grading ${videoId}${titleForLog(safeTitle)} (${content.originalWords} words, `
         + `${duration ? `${Math.round(duration)}s` : 'duration unknown'})`);
@@ -391,6 +396,7 @@ export async function start(options = {}) {
         transcriptVersion: TRANSCRIPT_VERSION,
         gradeVersion: GRADE_VERSION,
         contentHash,
+        durationSec: duration,
         confidence: graded.confidence,
         gradedAt: new Date().toISOString(),
       };
@@ -622,6 +628,27 @@ export async function start(options = {}) {
           throw requestError('nothing to rate: send at least one axis or a comment');
         const grade = store.getGrade(body.videoId);
         if (!isCurrentGrade(grade)) return send(res, 404, { error: 'not graded yet' }, origin);
+        const identityFields = ['gradeVersion', 'transcriptVersion', 'contentHash'];
+        const hasIdentity = identityFields.some((field) => Object.hasOwn(body, field));
+        let historyIdentity = null;
+        if (hasIdentity) {
+          if (!identityFields.every((field) => Object.hasOwn(body, field)))
+            throw requestError('grade identity needs gradeVersion, transcriptVersion and contentHash');
+          if (!Number.isInteger(body.gradeVersion) || body.gradeVersion < 1)
+            throw requestError('gradeVersion must be a positive integer');
+          if (!Number.isInteger(body.transcriptVersion) || body.transcriptVersion < 1)
+            throw requestError('transcriptVersion must be a positive integer');
+          if (!/^[0-9a-f]{64}$/.test(body.contentHash))
+            throw requestError('contentHash must be a SHA-256 hex string');
+          historyIdentity = {
+            gradeVersion: body.gradeVersion,
+            transcriptVersion: body.transcriptVersion,
+            contentHash: body.contentHash,
+            identityMatched: body.gradeVersion === grade.gradeVersion
+              && body.transcriptVersion === grade.transcriptVersion
+              && body.contentHash === grade.contentHash,
+          };
+        }
         const previous = store.getFeedback(body.videoId);
         const comment = String(body.comment || '').trim().slice(0, 2000)
           || (previous?.comment ?? null);
@@ -643,7 +670,7 @@ export async function start(options = {}) {
           transcriptVersion: grade.transcriptVersion,
           contentHash: grade.contentHash,
           ratedAt: new Date().toISOString(),
-        });
+        }, historyIdentity);
         const userScores = userScoresFor(body.videoId);
         log(`rated ${body.videoId}: ${JSON.stringify(userScores)}`);
         profile.maybeRefine();

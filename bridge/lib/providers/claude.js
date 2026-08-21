@@ -5,14 +5,22 @@
 // field of the JSON envelope (verified shape, RESEARCH.md).
 //
 // Tools are allowlisted per task and never wider: no tools at all for grading
-// and profile refines, WebSearch only for fact-checks. No permission-bypass
-// flag is ever passed - the CLI's own defaults stay in force.
+// and profile refines, WebSearch only for fact-checks. Inherited settings and
+// MCP configuration are disabled so user hooks or approvals cannot widen that
+// inventory. No permission-bypass flag is ever passed.
 
 import { redactSecrets } from '../security.js';
 import { assertArgSafe, resolveBinary, runChild } from './index.js';
 
 /** The one provider variable a claude child may inherit. */
 const PASSTHROUGH_ENV = 'CLAUDE_CONFIG_DIR';
+
+/** Inline inputs keep the child independent of every user/project config file. */
+const EMPTY_SETTINGS = '{}';
+const EMPTY_MCP_CONFIG = '{"mcpServers":{}}';
+
+/** Defence in depth beside --tools; WebSearch is deliberately not denied. */
+const DISALLOWED_TOOLS = 'Bash,Edit,Glob,Grep,NotebookEdit,Read,Task,WebFetch,Write';
 
 /**
  * @param {{settings: any, log: (...a: any[]) => void}} deps
@@ -59,8 +67,14 @@ export function createClaudeProvider({ settings, log }) {
         '-p',
         '--output-format', 'json',
         '--model', assertArgSafe(model, 'claude model id'),
-        // Empty allowlist = no tools. Quoted list form for the search case.
-        '--allowedTools', webSearch ? 'WebSearch' : '',
+        // --tools controls the complete built-in inventory. --allowedTools is
+        // only a permission shortcut and must never be mistaken for a sandbox.
+        '--tools', webSearch ? 'WebSearch' : '',
+        '--disallowedTools', DISALLOWED_TOOLS,
+        '--mcp-config', EMPTY_MCP_CONFIG,
+        '--strict-mcp-config',
+        '--setting-sources', '',
+        '--settings', EMPTY_SETTINGS,
       ];
       const result = await runChild({
         bin: bin.path,
