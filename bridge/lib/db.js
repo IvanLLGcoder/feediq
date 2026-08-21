@@ -54,18 +54,24 @@ export function openDatabase(dataDir) {
   const qGetGrade = db.prepare('SELECT * FROM grades WHERE videoId = ?');
   const qPutGrade = db.prepare(`INSERT OR REPLACE INTO grades
     (videoId, title, channel, insight, depth, craft, novelty, iq, listenable, glance, tldr,
-     lang, model, transcript, transcriptWords, transcriptVersion, gradeVersion, gradedAt)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+     lang, model, transcript, transcriptWords, transcriptVersion, gradeVersion, contentHash,
+     confidence, gradedAt)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   // Freshness is decided by grades.isCurrentGrade() in JS, never by inline SQL:
   // this projection carries exactly the columns that predicate reads.
-  const qGradeMarkers = db.prepare(`SELECT videoId, insight, depth, craft, novelty,
-     transcriptVersion, gradeVersion, length(transcript) AS transcriptLen FROM grades`);
+  const qGradeMarkers = db.prepare(`SELECT videoId, title, channel, insight, depth, craft, novelty,
+     transcript, transcriptWords, transcriptVersion, gradeVersion, contentHash FROM grades`);
   const qGetFeedback = db.prepare('SELECT * FROM feedback WHERE videoId = ?');
   const qPutFeedback = db.prepare(`INSERT OR REPLACE INTO feedback
     (videoId, userInsight, userDepth, userCraft, userNovelty,
      modelInsight, modelDepth, modelCraft, modelNovelty,
-     title, channel, tldr, comment, ratedAt)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+     title, channel, tldr, comment, gradeVersion, transcriptVersion, contentHash, ratedAt)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const qAppendRating = db.prepare(`INSERT INTO ratingHistory
+    (videoId, userInsight, userDepth, userCraft, userNovelty,
+     modelInsight, modelDepth, modelCraft, modelNovelty,
+     title, channel, tldr, comment, gradeVersion, transcriptVersion, contentHash, ratedAt)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   const qAllFeedback = db.prepare('SELECT * FROM feedback ORDER BY ratedAt');
   const qCountRated = db.prepare('SELECT COUNT(*) AS n FROM feedback');
   const qMetaGet = db.prepare('SELECT value FROM meta WHERE key = ?');
@@ -86,15 +92,27 @@ export function openDatabase(dataDir) {
       qPutGrade.run(row.videoId, row.title, row.channel, row.insight, row.depth, row.craft,
         row.novelty, row.iq, row.listenable, row.glance, row.tldr, row.lang, row.model,
         row.transcript, row.transcriptWords, row.transcriptVersion, row.gradeVersion,
-        row.gradedAt);
+        row.contentHash, row.confidence, row.gradedAt);
       harden();
     },
     gradeMarkers: () => qGradeMarkers.all(),
     getFeedback: (videoId) => qGetFeedback.get(videoId) ?? null,
     putFeedback(row) {
-      qPutFeedback.run(row.videoId, row.userInsight, row.userDepth, row.userCraft,
-        row.userNovelty, row.modelInsight, row.modelDepth, row.modelCraft, row.modelNovelty,
-        row.title, row.channel, row.tldr, row.comment, row.ratedAt);
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const values = [
+          row.videoId, row.userInsight, row.userDepth, row.userCraft, row.userNovelty,
+          row.modelInsight, row.modelDepth, row.modelCraft, row.modelNovelty,
+          row.title, row.channel, row.tldr, row.comment,
+          row.gradeVersion, row.transcriptVersion, row.contentHash, row.ratedAt,
+        ];
+        qAppendRating.run(...values);
+        qPutFeedback.run(...values);
+        db.exec('COMMIT');
+      } catch (error) {
+        try { db.exec('ROLLBACK'); } catch { /* preserve the write failure */ }
+        throw error;
+      }
       harden();
     },
     allFeedback: () => qAllFeedback.all(),

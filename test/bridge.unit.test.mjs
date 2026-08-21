@@ -7,9 +7,10 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 
 import {
-  AXES, GRADE_VERSION, TRANSCRIPT_VERSION, buildPrompt, computeIq, dataBlock,
-  durationFromSegments, extractJson, gradePayload, hasCurrentTranscript, isCurrentGrade,
-  makeNonce, parseGrade, resolveDuration,
+  AXES, DEFAULT_CONFIDENCE, GRADE_VERSION, PRESENTATION_CONFIDENCE_THRESHOLD,
+  TRANSCRIPT_VERSION, buildPrompt, clampConfidence, computeIq, dataBlock,
+  durationFromSegments, extractJson, gradeContentHash, gradePayload, hasCurrentTranscript,
+  isCurrentGrade, makeNonce, parseGrade, resolveDuration,
 } from '../bridge/lib/grades.js';
 import {
   CAPS, clampScore, fingerprint, isAllowedOrigin, PINNED_CHROME_ORIGIN, redactSecrets,
@@ -64,6 +65,16 @@ test('the prompt states the output-language rule and keeps JSON keys English', (
   const prompt = buildPrompt(PROMPT_INPUT);
   assert.match(prompt, /language the transcript itself is written in/i);
   assert.match(prompt, /JSON keys stay in English/);
+});
+
+test('confidence describes transcript evidence coverage, not model self-assurance', () => {
+  const prompt = buildPrompt(PROMPT_INPUT);
+  assert.match(prompt, /"confidence": <number 0-1>/);
+  assert.match(prompt, /SAMPLED TRANSCRIPT supports the judgement/);
+  assert.match(prompt, /auto-generated captions/);
+  assert.match(prompt, /heavily sampled long transcript/);
+  assert.match(prompt, /mostly non-verbal video/);
+  assert.match(prompt, /NOT general self-assurance/);
 });
 
 test('interest titles appear as a weak hint, never as a boost', () => {
@@ -148,7 +159,7 @@ test('dataBlock breaks up bracket runs so the payload cannot forge a boundary', 
 
 test('parseGrade clamps, sanitizes and computes the composite', () => {
   const parsed = parseGrade(`noise before {"lang":"EN","insight":12,"depth":-4,"craft":6,
-    "novelty":3.5,"listenable":"true","glance":"  talking   head  ",
+    "novelty":3.5,"confidence":4,"listenable":"true","glance":"  talking   head  ",
     "tldr":"One.\\n\\n\\n\\nTwo."} trailing prose`);
   assert.equal(parsed.insight, 10);
   assert.equal(parsed.depth, 1);
@@ -156,10 +167,28 @@ test('parseGrade clamps, sanitizes and computes the composite', () => {
   assert.equal(parsed.novelty, 4);
   assert.equal(parsed.iq, computeIq(parsed));
   assert.equal(parsed.iq, 5.3);
+  assert.equal(parsed.confidence, 1);
   assert.equal(parsed.listenable, true);
   assert.equal(parsed.glance, 'talking head');
   assert.equal(parsed.lang, 'en');
   assert.equal(parsed.tldr, 'One.\n\nTwo.');
+});
+
+test('confidence is clamped, defaults neutrally, and never enters IQ', () => {
+  const base = {
+    lang: 'en', insight: 8, depth: 7, craft: 6, novelty: 5,
+    listenable: true, glance: 'talking head', tldr: 'A supported judgement.',
+  };
+  const absent = parseGrade(JSON.stringify(base));
+  const low = parseGrade(JSON.stringify({ ...base, confidence: -2 }));
+  const high = parseGrade(JSON.stringify({ ...base, confidence: 9 }));
+  assert.equal(absent.confidence, DEFAULT_CONFIDENCE);
+  assert.equal(low.confidence, 0);
+  assert.equal(high.confidence, 1);
+  assert.equal(absent.iq, low.iq);
+  assert.equal(low.iq, high.iq);
+  assert.equal(clampConfidence('not numeric'), DEFAULT_CONFIDENCE);
+  assert.equal(PRESENTATION_CONFIDENCE_THRESHOLD, 0.6);
 });
 
 test('parseGrade rejects anything the DB would store as NULL', () => {
@@ -265,13 +294,17 @@ test('attempt budgets share one deadline and preserve finalization headroom', ()
 
 // ------------------------------------------------------------- freshness ---
 
-const freshRow = () => ({
-  videoId: 'TESTfresh01',
-  insight: 8, depth: 7, craft: 6, novelty: 5, iq: 6.5,
-  transcript: 'words words', transcriptWords: 2,
-  transcriptVersion: TRANSCRIPT_VERSION, gradeVersion: GRADE_VERSION,
-  glance: 'g', tldr: 't', listenable: 1, gradedAt: '2026-01-01T00:00:00.000Z',
-});
+const freshRow = () => {
+  const row = {
+    videoId: 'TESTfresh01', title: 'A title', channel: 'A channel',
+    insight: 8, depth: 7, craft: 6, novelty: 5, iq: 6.5,
+    transcript: 'words words', transcriptWords: 2,
+    transcriptVersion: TRANSCRIPT_VERSION, gradeVersion: GRADE_VERSION,
+    confidence: 0.8,
+    glance: 'g', tldr: 't', listenable: 1, gradedAt: '2026-01-01T00:00:00.000Z',
+  };
+  return { ...row, contentHash: gradeContentHash(row) };
+};
 
 test('isCurrentGrade is the single freshness predicate', () => {
   assert.equal(isCurrentGrade(freshRow()), true);
@@ -280,10 +313,24 @@ test('isCurrentGrade is the single freshness predicate', () => {
   assert.equal(isCurrentGrade({ ...freshRow(), transcriptVersion: TRANSCRIPT_VERSION + 1 }), false);
   assert.equal(isCurrentGrade({ ...freshRow(), transcript: '' }), false);
   assert.equal(isCurrentGrade({ ...freshRow(), craft: null }), false);
-  // It also works on the counting projection, which carries a length instead.
-  const { transcript, ...marker } = freshRow();
-  assert.equal(isCurrentGrade({ ...marker, transcriptLen: 11 }), true);
-  assert.equal(isCurrentGrade({ ...marker, transcriptLen: 0 }), false);
+  assert.equal(isCurrentGrade({ ...freshRow(), contentHash: null }), false,
+    'a legacy row without a hash is stale');
+  const changed = { ...freshRow(), transcript: 'different words', transcriptWords: 2 };
+  assert.equal(isCurrentGrade(freshRow(), changed), false);
+  assert.equal(isCurrentGrade(freshRow(), freshRow()), true);
+});
+
+test('content identity includes transcript, title, channel and word count only', () => {
+  const row = freshRow();
+  assert.notEqual(gradeContentHash({ ...row, transcript: 'changed words' }), row.contentHash);
+  assert.notEqual(gradeContentHash({ ...row, title: 'Changed title' }), row.contentHash);
+  assert.notEqual(gradeContentHash({ ...row, channel: 'Changed channel' }), row.contentHash);
+  assert.notEqual(gradeContentHash({ ...row, transcriptWords: 3 }), row.contentHash);
+  assert.equal(gradeContentHash({ ...row, profile: 'changed profile' }), row.contentHash);
+  assert.equal(gradeContentHash({ ...row, interests: ['new hint'] }), row.contentHash);
+  assert.equal(gradeContentHash({ ...row, durationSec: 999 }), row.contentHash);
+  assert.equal(gradeContentHash({ ...row, title: 'A   title' }), row.contentHash,
+    'metadata normalization must match the prompt');
 });
 
 test('hasCurrentTranscript is independent of the grade axes', () => {
@@ -302,6 +349,7 @@ test('gradePayload re-sanitizes rows that predate the current caps', () => {
   assert.equal(payload.glance.length, CAPS.glance);
   assert.equal(payload.tldr.length, CAPS.tldr);
   assert.equal(payload.iq, 6.5, 'iq is recomputed from the axes, never trusted from the row');
+  assert.equal(payload.confidence, 0.8);
   assert.deepEqual(payload.userScores, { insight: 9 });
   assert.equal(payload.cached, true);
   assert.equal(gradePayload(freshRow(), { cached: false }).userScores, null);
@@ -413,17 +461,53 @@ test('trimTranscript rejects a transcript over the byte ceiling', () => {
 
 // -------------------------------------------------------------- migrations ---
 
-test('migrations add factcheckVersion once and advance user_version last', () => {
+test('migrations are idempotent over a populated legacy database and preserve its rating', () => {
   const db = new DatabaseSync(':memory:');
   try {
+    db.exec(`CREATE TABLE grades (
+      videoId TEXT PRIMARY KEY, title TEXT, channel TEXT, insight INTEGER, depth INTEGER,
+      craft INTEGER, novelty INTEGER, iq REAL, listenable INTEGER, glance TEXT, tldr TEXT,
+      lang TEXT, model TEXT, transcript TEXT, transcriptWords INTEGER,
+      transcriptVersion INTEGER, gradeVersion INTEGER, gradedAt TEXT
+    )`);
+    db.exec(`CREATE TABLE feedback (
+      videoId TEXT PRIMARY KEY, userInsight INTEGER, userDepth INTEGER, userCraft INTEGER,
+      userNovelty INTEGER, modelInsight INTEGER, modelDepth INTEGER, modelCraft INTEGER,
+      modelNovelty INTEGER, title TEXT, channel TEXT, tldr TEXT, comment TEXT, ratedAt TEXT
+    )`);
     db.exec(`CREATE TABLE factchecks (
       videoId TEXT PRIMARY KEY, json TEXT, model TEXT, checkedAt TEXT
     )`);
-    db.exec('PRAGMA user_version = 1');
+    db.prepare(`INSERT INTO grades VALUES
+      (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run('TESTlegacy1', 'Legacy title', 'Legacy channel', 8, 7, 6, 5, 6.5, 1,
+        'talking head', 'legacy tldr', 'en', 'claude:haiku', 'legacy transcript words', 3,
+        TRANSCRIPT_VERSION, GRADE_VERSION, '2025-01-01T00:00:00.000Z');
+    db.prepare(`INSERT INTO feedback VALUES
+      (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run('TESTlegacy1', 9, null, null, null, 8, 7, 6, 5,
+        'Legacy title', 'Legacy channel', 'legacy tldr', 'keep this rating',
+        '2025-01-02T00:00:00.000Z');
+    db.exec('PRAGMA user_version = 2');
     applyMigrations(db);
     applyMigrations(db);
-    const columns = db.prepare('PRAGMA table_info(factchecks)').all();
-    assert.equal(columns.filter((row) => row.name === 'factcheckVersion').length, 1);
+    const gradeColumns = db.prepare('PRAGMA table_info(grades)').all();
+    assert.equal(gradeColumns.filter((row) => row.name === 'contentHash').length, 1);
+    assert.equal(gradeColumns.filter((row) => row.name === 'confidence').length, 1);
+    const feedbackColumns = db.prepare('PRAGMA table_info(feedback)').all();
+    assert.equal(feedbackColumns.filter((row) => row.name === 'contentHash').length, 1);
+    const factcheckColumns = db.prepare('PRAGMA table_info(factchecks)').all();
+    assert.equal(factcheckColumns.filter((row) => row.name === 'factcheckVersion').length, 1);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM feedback').get().n, 1);
+    const history = db.prepare('SELECT * FROM ratingHistory').all();
+    assert.equal(history.length, 1, 'running migrations twice duplicated the legacy rating');
+    assert.equal(history[0].comment, 'keep this rating');
+    assert.equal(history[0].modelInsight, 8);
+    assert.equal(history[0].contentHash, null,
+      'migration must not invent an unknowable content identity');
+    assert.throws(() => db.exec('UPDATE ratingHistory SET comment = \'rewritten\''),
+      /append-only/);
+    assert.throws(() => db.exec('DELETE FROM ratingHistory'), /append-only/);
     assert.equal(db.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
   } finally { db.close(); }
 });
@@ -435,7 +519,10 @@ test('a real additive migration failure rolls back and never advances user_versi
       calls.push(sql);
       if (sql.startsWith('ALTER TABLE factchecks')) throw new Error('disk I/O failure');
     },
-    prepare() { return { all: () => [] }; },
+    prepare(sql) {
+      if (sql === 'PRAGMA user_version') return { get: () => ({ user_version: 0 }) };
+      return { all: () => [] };
+    },
   };
   assert.throws(() => applyMigrations(db), /disk I\/O failure/);
   assert.equal(calls[0], 'BEGIN IMMEDIATE');
