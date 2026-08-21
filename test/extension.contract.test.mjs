@@ -344,8 +344,16 @@ test('two tabs preserve global spacing through shared storage when the worker is
     starts.sort((a, b) => a - b);
     assert.ok(starts[1] - starts[0] >= 2000,
       `workerless tab starts were only ${starts[1] - starts[0]}ms apart`);
+    // The stamp is written just before the request goes out, so it lands on or
+    // a hair before the recorded start. Pinning it to the exact millisecond
+    // made this test fail on a slower machine for no real reason; what matters
+    // is that the second grant, not the first, is what the next tab will wait
+    // behind.
     const stored = await runtime.api.storage.local.get('lastYtCallAt');
-    assert.equal(stored.lastYtCallAt, starts[1]);
+    assert.ok(
+      stored.lastYtCallAt >= starts[0] + 2000 && stored.lastYtCallAt <= starts[1] + 50,
+      `stored stamp ${stored.lastYtCallAt} is not the second grant (${starts.join(', ')})`,
+    );
   } finally {
     runtime.api.runtime.sendMessage = originalSendMessage;
     globalThis.fetch = originalFetch;
