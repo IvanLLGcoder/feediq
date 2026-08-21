@@ -11,6 +11,7 @@
  */
 
 import { capabilities, youtubeRequest } from '../runtime/client-runtime.js';
+import { ERR, TIMEOUTS } from '../shared/protocol.js';
 import { getContext, invalidateContext } from './context.js';
 
 const PANEL_ID = 'PAmodern_transcript_view';
@@ -18,12 +19,27 @@ const VIDEO_ID_RE = /^[\w-]{11}$/;
 
 /** Thrown for every "no transcript for this video" outcome. */
 export class TranscriptUnavailable extends Error {
-  /** @param {string} message @param {{cause?:unknown, status?:number}} [info] */
+  /** @param {string} message @param {{cause?:unknown, status?:number, kind?:string}} [info] */
   constructor(message, info = {}) {
     super(message);
     this.name = 'TranscriptUnavailable';
     if (info.cause !== undefined) this.cause = info.cause;
     if (info.status !== undefined) /** @type {number|undefined} */ (this.status = info.status);
+    if (info.kind !== undefined) /** @type {string|undefined} */ (this.kind = info.kind);
+  }
+}
+
+/** Typed deadline failure so the scheduler can bound transport retries. */
+export class TranscriptTimeout extends TranscriptUnavailable {
+  /** @param {number} timeoutMs @param {{cause?:unknown}} [info] */
+  constructor(timeoutMs, info = {}) {
+    super(`transcript request timed out after ${timeoutMs}ms`, {
+      ...info,
+      kind: 'timeout',
+    });
+    this.name = 'TranscriptTimeout';
+    this.code = ERR.TIMEOUT;
+    this.timeoutMs = timeoutMs;
   }
 }
 
@@ -43,14 +59,29 @@ async function sha1hex(str) {
  * @param {string} origin
  * @returns {Promise<Record<string,string>>}
  */
-async function authHeaders(variant, origin) {
-  const m = document.cookie.match(/(?:^|;\s*)(?:SAPISID|__Secure-3PAPISID)=([^;]+)/);
-  if (!m) return {};
-  const ts = Math.floor(Date.now() / 1000);
-  const hex = await sha1hex(`${ts} ${m[1]} ${origin}`);
-  const auth = variant === 'dual'
-    ? `SAPISIDHASH ${ts}_${hex}_u SAPISID3PHASH ${ts}_${hex}_u`
-    : `SAPISIDHASH ${ts}_${hex}`;
+export async function authHeaders(
+  variant,
+  origin,
+  cookieText = document.cookie,
+  ts = Math.floor(Date.now() / 1000),
+) {
+  const cookie = (name) => {
+    const prefix = `${name}=`;
+    for (const part of String(cookieText || '').split(';')) {
+      const trimmed = part.trim();
+      if (trimmed.startsWith(prefix)) return trimmed.slice(prefix.length);
+    }
+    return null;
+  };
+  const threeP = cookie('__Secure-3PAPISID');
+  const primary = cookie('SAPISID') || threeP;
+  if (!primary) return {};
+  const primaryHex = await sha1hex(`${ts} ${primary} ${origin}`);
+  let auth = `SAPISIDHASH ${ts}_${primaryHex}${variant === 'dual' ? '_u' : ''}`;
+  if (variant === 'dual' && threeP) {
+    const threePHex = await sha1hex(`${ts} ${threeP} ${origin}`);
+    auth += ` SAPISID3PHASH ${ts}_${threePHex}_u`;
+  }
   return { Authorization: auth, 'X-Goog-AuthUser': '0' };
 }
 
@@ -66,7 +97,9 @@ let authVariant = /** @type {'single'|'dual'} */ ('single');
  * @returns {string}
  */
 export function paramsFor(videoId) {
-  if (!VIDEO_ID_RE.test(videoId)) throw new TranscriptUnavailable(`bad video id: ${videoId}`);
+  if (!VIDEO_ID_RE.test(videoId)) {
+    throw new TranscriptUnavailable(`bad video id: ${videoId}`, { kind: 'invalid' });
+  }
   const bytes = '\xAA\x09\x0F\x0A\x0B' + videoId + '\x18\x02';
   return btoa(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
@@ -174,11 +207,20 @@ async function postPanel(req, variant, viaMainWorld) {
     return await youtubeRequest(
       req.url,
       { method: 'POST', headers, body: req.body },
-      { mainWorld: viaMainWorld && capabilities.mainWorldFetch },
+      {
+        mainWorld: viaMainWorld && capabilities.mainWorldFetch,
+        timeoutMs: TIMEOUTS.transcript,
+      },
     );
   } catch (error) {
+    if (error && error.code === ERR.TIMEOUT) {
+      throw new TranscriptTimeout(TIMEOUTS.transcript, { cause: error });
+    }
     if (error && error.code === 'MAIN_WORLD_FETCH') {
-      throw new TranscriptUnavailable(String(error.message || error));
+      throw new TranscriptUnavailable(String(error.message || error), {
+        cause: error,
+        kind: 'transport',
+      });
     }
     throw error;
   }
@@ -209,12 +251,17 @@ async function fetchPanel(videoId) {
 
   if (!res.ok) {
     const detail = String(res.text || '').replace(/\s+/g, ' ').slice(0, 160);
-    throw new TranscriptUnavailable(`get_panel HTTP ${res.status}: ${detail}`, { status: res.status });
+    throw new TranscriptUnavailable(`get_panel HTTP ${res.status}: ${detail}`, {
+      status: res.status,
+      kind: res.status === 401 || res.status === 403
+        ? 'auth'
+        : (res.status >= 500 || res.status === 408 || res.status === 429 ? 'transport' : 'http'),
+    });
   }
   try {
     return JSON.parse(res.text);
   } catch (err) {
-    throw new TranscriptUnavailable('get_panel returned non-JSON', { cause: err });
+    throw new TranscriptUnavailable('get_panel returned non-JSON', { cause: err, kind: 'malformed' });
   }
 }
 
@@ -226,19 +273,42 @@ async function fetchPanel(videoId) {
  */
 export async function fetchTranscript(videoId) {
   if (!VIDEO_ID_RE.test(String(videoId))) {
-    throw new TranscriptUnavailable(`bad video id: ${videoId}`);
+    throw new TranscriptUnavailable(`bad video id: ${videoId}`, { kind: 'invalid' });
   }
   let json;
   try {
     json = await fetchPanel(videoId);
   } catch (err) {
     if (err instanceof TranscriptUnavailable) throw err;
-    throw new TranscriptUnavailable(`transcript fetch failed: ${err && err.message}`, { cause: err });
+    const message = String((err && err.message) || err);
+    throw new TranscriptUnavailable(`transcript fetch failed: ${message}`, {
+      cause: err,
+      kind: /INNERTUBE_CONTEXT/i.test(message) ? 'context' : 'transport',
+    });
   }
   const segments = dedupeSegments(parsePanel(json));
-  if (!segments.length) throw new TranscriptUnavailable('no transcript segments in get_panel response');
+  if (!segments.length) {
+    throw new TranscriptUnavailable('no transcript segments in get_panel response', {
+      kind: 'unavailable',
+    });
+  }
   const out = { segments, text: segments.map((s) => s.text).join(' ') };
   const lang = findLanguage(json);
   if (lang) /** @type {any} */ (out).lang = lang;
   return out;
+}
+
+/**
+ * Create a serialized transcript queue whose tail advances after both success
+ * and failure. A timed-out request therefore cannot wedge every later tile.
+ * @param {(videoId:string) => Promise<any>} [load]
+ * @returns {(videoId:string) => Promise<any>}
+ */
+export function createTranscriptQueue(load = fetchTranscript) {
+  let tail = Promise.resolve();
+  return (videoId) => {
+    const run = tail.then(() => load(videoId));
+    tail = run.then(() => {}, () => {});
+    return run;
+  };
 }

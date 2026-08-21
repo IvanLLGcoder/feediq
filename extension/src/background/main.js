@@ -292,6 +292,9 @@ async function mainWorldFetch(msg, sender) {
   if (!MAIN_WORLD_URL_RE.test(url)) return { ok: false, error: 'main-world fetch: url not allowed' };
 
   const src = (msg && msg.init) || {};
+  const timeoutMs = Number.isFinite(msg && msg.timeoutMs) && msg.timeoutMs > 0
+    ? Math.min(Number(msg.timeoutMs), TIMEOUTS.transcript)
+    : TIMEOUTS.transcript;
   const init = {
     method: src.method === 'GET' ? 'GET' : 'POST',
     headers: {},
@@ -310,18 +313,32 @@ async function mainWorldFetch(msg, sender) {
     const results = await scripting.executeScript({
       target,
       world: 'MAIN',
-      args: [url, init],
-      func: async (u, i) => {
-        const r = await fetch(u, {
-          method: i.method, headers: i.headers,
-          body: i.method === 'POST' ? i.body : undefined,
-          credentials: 'include',
-        });
-        return { ok: r.ok, status: r.status, text: await r.text() };
+      args: [url, init, timeoutMs],
+      func: async (u, i, deadlineMs) => {
+        const controller = new AbortController();
+        let timedOut = false;
+        const timer = setTimeout(() => { timedOut = true; controller.abort(); }, deadlineMs);
+        try {
+          const r = await fetch(u, {
+            method: i.method, headers: i.headers,
+            body: i.method === 'POST' ? i.body : undefined,
+            credentials: 'include',
+            signal: controller.signal,
+          });
+          return { ok: r.ok, status: r.status, text: await r.text() };
+        } catch (error) {
+          if (timedOut) return { timeout: true };
+          throw error;
+        } finally {
+          clearTimeout(timer);
+        }
       },
     });
     const response = results && results[0] && results[0].result;
     if (!response) return { ok: false, error: 'main-world fetch returned nothing' };
+    if (response.timeout) {
+      return { ok: false, code: ERR.TIMEOUT, error: `YouTube request timed out after ${timeoutMs}ms` };
+    }
     return { ok: true, response };
   } catch (err) {
     return { ok: false, error: String((err && err.message) || err) };

@@ -18,9 +18,11 @@ const MAIN_WORLD_ERROR = 'MAIN_WORLD_FETCH';
 
 /** @type {any} */
 let port = null;
-/** @type {Map<string, {resolve:(v:any)=>void, reject:(e:any)=>void, timer:any}>} */
+/** @type {Map<string, {resolve:(v:any)=>void, reject:(e:any)=>void, timer:any, generation:number}>} */
 const pending = new Map();
 let seq = 0;
+let portGeneration = 0;
+let currentGeneration = 0;
 
 /** @param {string} route @returns {number} */
 function timeoutFor(route) {
@@ -28,20 +30,21 @@ function timeoutFor(route) {
   return TIMEOUTS[key] ?? TIMEOUTS.health;
 }
 
-/** Reject every in-flight request; used on disconnect. @param {BridgeError} err */
-function failAll(err) {
+/** Reject in-flight requests owned by one port generation. */
+function failGeneration(generation, err) {
   for (const [id, entry] of [...pending]) {
+    if (entry.generation !== generation) continue;
     pending.delete(id);
     clearTimeout(entry.timer);
     entry.reject(err);
   }
 }
 
-/** @param {any} frame */
-function onFrame(frame) {
+/** @param {number} generation @param {any} frame */
+function onFrame(generation, frame) {
   if (!frame || typeof frame !== 'object') return;
   const entry = pending.get(frame.id);
-  if (!entry) return;
+  if (!entry || entry.generation !== generation) return;
   pending.delete(frame.id);
   clearTimeout(entry.timer);
   if (frame.ok) entry.resolve(frame.data);
@@ -49,11 +52,12 @@ function onFrame(frame) {
     { code: frame.code, status: frame.status, body: frame.body }));
 }
 
-function onDisconnect() {
+function onDisconnect(disconnectedPort, generation) {
   // Reading lastError swallows Chrome's "unchecked runtime.lastError" noise.
   try { void api()?.runtime?.lastError; } catch { /* not available in all engines */ }
-  port = null;
-  failAll(new BridgeError('bridge port disconnected', { code: ERR.INTERRUPTED }));
+  if (port === disconnectedPort && currentGeneration === generation) port = null;
+  failGeneration(generation,
+    new BridgeError('bridge port disconnected', { code: ERR.INTERRUPTED }));
 }
 
 /** @returns {any} the shared port, reconnecting after a disconnect */
@@ -64,9 +68,11 @@ function ensurePort() {
     throw new BridgeError('extension runtime unavailable', { code: ERR.UNREACHABLE });
   }
   const p = runtime.connect({ name: PORT_NAME });
-  p.onMessage.addListener(onFrame);
-  p.onDisconnect.addListener(onDisconnect);
+  const generation = ++portGeneration;
+  p.onMessage.addListener((frame) => onFrame(generation, frame));
+  p.onDisconnect.addListener(() => onDisconnect(p, generation));
   port = p;
+  currentGeneration = generation;
   return p;
 }
 
@@ -92,16 +98,16 @@ function request(route, method, body, timeoutMs) {
       pending.delete(id);
       reject(new BridgeError(`bridge timeout after ${ms}ms: ${route}`, { code: ERR.TIMEOUT }));
     }, ms);
-    pending.set(id, { resolve, reject, timer });
+    const generation = currentGeneration;
+    pending.set(id, { resolve, reject, timer, generation });
 
     try {
       p.postMessage({ id, route, method, body });
     } catch (err) {
-      pending.delete(id);
-      clearTimeout(timer);
-      port = null;
-      reject(new BridgeError(`bridge port write failed: ${err && err.message}`,
-        { code: ERR.INTERRUPTED }));
+      if (port === p && currentGeneration === generation) port = null;
+      const failure = new BridgeError(`bridge port write failed: ${err && err.message}`,
+        { code: ERR.INTERRUPTED });
+      failGeneration(generation, failure);
     }
   });
 }
@@ -130,8 +136,9 @@ export async function bridgeGet(route, { timeoutMs, query } = {}) {
 /** Drop the shared port. In-flight calls fail INTERRUPTED. */
 export function disconnectBridge() {
   const p = port;
+  const generation = currentGeneration;
   port = null;
-  failAll(new BridgeError('bridge port closed', { code: ERR.INTERRUPTED }));
+  failGeneration(generation, new BridgeError('bridge port closed', { code: ERR.INTERRUPTED }));
   try { p?.disconnect?.(); } catch { /* already gone */ }
 }
 
@@ -224,22 +231,56 @@ export function mainWorldEnabled() {
  * Perform one serialized page-origin request to YouTube.
  * @param {string} url
  * @param {{method:string, headers:Record<string,string>, body:string}} init
- * @param {{mainWorld?:boolean}} [opts]
+ * @param {{mainWorld?:boolean, timeoutMs?:number}} [opts]
  * @returns {Promise<{ok:boolean, status:number, text:string}>}
  */
-export async function youtubeRequest(url, init, { mainWorld = false } = {}) {
+export async function youtubeRequest(url, init, {
+  mainWorld = false,
+  timeoutMs = TIMEOUTS.transcript,
+} = {}) {
   await awaitYtSlot();
+  const ms = Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? Math.min(Number(timeoutMs), TIMEOUTS.transcript)
+    : TIMEOUTS.transcript;
   if (mainWorld) {
     const runtime = api()?.runtime;
     if (!runtime) throw mainWorldError('no runtime for main-world fetch');
-    const res = await runtime.sendMessage({ type: MAIN_WORLD_FETCH_MSG, url, init });
+    const res = await runtime.sendMessage({ type: MAIN_WORLD_FETCH_MSG, url, init, timeoutMs: ms });
+    if (res && res.code === ERR.TIMEOUT) throw youtubeTimeoutError(ms);
     if (!res || !res.ok || !res.response) {
       throw mainWorldError(`main-world fetch failed: ${(res && res.error) || 'no response'}`);
     }
     return res.response;
   }
-  const res = await fetch(url, { ...init, credentials: 'include' });
-  return { ok: res.ok, status: res.status, text: await res.text() };
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, ms);
+  try {
+    const res = await fetch(url, {
+      ...init,
+      signal: controller.signal,
+      credentials: 'include',
+    });
+    return { ok: res.ok, status: res.status, text: await res.text() };
+  } catch (error) {
+    if (timedOut) throw youtubeTimeoutError(ms);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** @param {number} timeoutMs @returns {Error & {code:string, timeoutMs:number}} */
+function youtubeTimeoutError(timeoutMs) {
+  const error = /** @type {Error & {code:string, timeoutMs:number}} */ (
+    new Error(`YouTube request timed out after ${timeoutMs}ms`));
+  error.name = 'YouTubeRequestTimeout';
+  error.code = ERR.TIMEOUT;
+  error.timeoutMs = timeoutMs;
+  return error;
 }
 
 /** @param {string} message @returns {Error & {code:string}} */

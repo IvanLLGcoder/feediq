@@ -100,10 +100,19 @@ function pasteHint() {
  * Create the Discuss button.
  * @param {{getContext: () => {videoId: string, title: ?string, channel: ?string},
  *          getTranscript: () => Promise<?string>,
- *          isCurrent: () => boolean}} deps
+ *          isCurrent: () => boolean,
+ *          openWindow?: () => any, copy?: (text:string) => Promise<boolean>,
+ *          notify?: (text:string) => void}} deps
  * @returns {HTMLButtonElement}
  */
-export function createDiscussButton({ getContext, getTranscript, isCurrent }) {
+export function createDiscussButton({
+  getContext,
+  getTranscript,
+  isCurrent,
+  openWindow = () => window.open('about:blank', '_blank'),
+  copy = copyText,
+  notify = showToast,
+}) {
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'fiq-btn';
@@ -111,39 +120,62 @@ export function createDiscussButton({ getContext, getTranscript, isCurrent }) {
   btn.title = 'Copies this video + transcript to your clipboard and opens a new Claude chat';
   btn.addEventListener('click', (e) => {
     e.stopPropagation();
-    runDiscuss(btn, { getContext, getTranscript, isCurrent });
+    // User activation exists only in this synchronous handler. Reserve the tab
+    // before any bridge, YouTube or clipboard await can consume it.
+    const preparedWindow = openWindow();
+    if (preparedWindow) {
+      try { preparedWindow.opener = null; } catch { /* browser-owned property */ }
+    }
+    void runDiscuss(btn, {
+      getContext, getTranscript, isCurrent, preparedWindow, copy, notify,
+    });
   });
   return btn;
 }
 
-async function runDiscuss(btn, { getContext, getTranscript, isCurrent }) {
+export async function runDiscuss(btn, {
+  getContext, getTranscript, isCurrent, preparedWindow, copy = copyText, notify = showToast,
+}) {
   const label = btn.textContent;
   btn.disabled = true;
   btn.textContent = 'Preparing…';
   try {
     const ctx = getContext();
-    if (!ctx || !ctx.videoId) return;
+    if (!ctx || !ctx.videoId) {
+      preparedWindow?.close?.();
+      return;
+    }
     const transcript = capTranscript(await getTranscript());
-    if (isCurrent && !isCurrent()) return;
+    if (isCurrent && !isCurrent()) {
+      preparedWindow?.close?.();
+      return;
+    }
     const message = buildClaudeMessage(
       ctx.videoId,
       cleanText(ctx.title, CAPS.title) || null,
       cleanText(ctx.channel, CAPS.channel) || null,
       transcript,
     );
-    const copied = await copyText(message);
-    const win = window.open(CLAUDE_URL, '_blank', 'noopener,noreferrer');
+    const copied = await copy(message);
+    if (preparedWindow) {
+      if (preparedWindow.location && typeof preparedWindow.location.replace === 'function') {
+        preparedWindow.location.replace(CLAUDE_URL);
+      } else if (preparedWindow.location) preparedWindow.location.href = CLAUDE_URL;
+    }
     const what = transcript
       ? `Transcript (~${countWords(transcript)} words) + video details copied`
       : 'Video details copied (no transcript available)';
     if (!copied) {
-      showToast(`Copy was blocked by the browser — ${what.replace('copied', 'not copied')}. `
+      notify(`Copy was blocked by the browser — ${what.replace('copied', 'not copied')}. `
         + `Open ${CLAUDE_URL} and describe the video there.`);
-    } else if (!win) {
-      showToast(`${what} — open ${CLAUDE_URL} and press ${pasteHint()} (pop-up blocked).`);
+    } else if (!preparedWindow) {
+      notify(`${what} — open ${CLAUDE_URL} and press ${pasteHint()} (pop-up blocked).`);
     } else {
-      showToast(`${what} — press ${pasteHint()} in the new Claude tab.`);
+      notify(`${what} — press ${pasteHint()} in the new Claude tab.`);
     }
+  } catch (error) {
+    preparedWindow?.close?.();
+    notify(`Could not prepare the Claude discussion: ${(error && error.message) || 'unknown error'}`);
   } finally {
     if (!isCurrent || isCurrent()) {
       btn.disabled = false;

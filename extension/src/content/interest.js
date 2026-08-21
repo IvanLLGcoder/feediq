@@ -39,10 +39,19 @@ export function isWatchLaterAdd(label) {
   return WATCH_LATER_RE.test(s) && !WATCH_LATER_REMOVE_RE.test(s);
 }
 
+/** Watch Later metadata sent as the weak interest signal. */
+export function interestPayload(info) {
+  return {
+    videoId: info.id,
+    title: cleanText(info.title, CAPS.title) || null,
+    channel: cleanText(info.channel, CAPS.channel) || null,
+  };
+}
+
 /**
  * Install the click observer.
- * @param {{getTileInfo: (tile: Element) => ?{id: string, title: ?string},
- *          getWatchInfo: () => ?{id: string, title: ?string}}} deps
+ * @param {{getTileInfo: (tile: Element) => ?{id: string, title: ?string, channel?: ?string},
+ *          getWatchInfo: () => ?{id: string, title: ?string, channel?: ?string}}} deps
  * @returns {() => void} uninstall
  */
 export function installInterestObserver({ getTileInfo, getWatchInfo }) {
@@ -54,7 +63,7 @@ export function installInterestObserver({ getTileInfo, getWatchInfo }) {
     sent.add(info.id);
     bridgePost(
       ROUTES.INTEREST,
-      { videoId: info.id, title: cleanText(info.title, CAPS.title) || null },
+      interestPayload(info),
       { timeoutMs: TIMEOUTS.interest },
     ).catch(() => sent.delete(info.id));
   };

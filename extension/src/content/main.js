@@ -17,11 +17,11 @@
  *    a debounce would starve forever.
  */
 
-import { bridgePost, getPrefs, onPrefsChanged } from '../runtime/client-runtime.js';
+import { bridgePost, getPrefs, onPrefsChanged, openSettings } from '../runtime/client-runtime.js';
 import { bridgeErrorText, isPermanentBridgeError } from '../shared/bridge-errors.js';
 import { DEFAULT_PREFS } from '../shared/pref-model.js';
 import { ERR, ROUTES, TIMEOUTS } from '../shared/protocol.js';
-import { fetchTranscript } from '../yt/transcript.js';
+import { createTranscriptQueue, fetchTranscript } from '../yt/transcript.js';
 import * as chips from './chips.js';
 import * as scanner from './scanner.js';
 import { createWatchPanel, scoresLine } from './watch-panel.js';
@@ -30,6 +30,8 @@ import {
   closeRatePopover, isRatePopoverFor, openRatePopover, submitRating,
 } from './rating.js';
 import { hideTip, showTip } from './tooltip.js';
+import { createBridgeOfflineCircuit, hideBridgeOfflineNotice, showBridgeOfflineNotice } from './offline.js';
+import { isAutoEligible, transcriptFailureDecision } from './reliability.js';
 
 const docEl = document.documentElement;
 
@@ -83,7 +85,7 @@ let prefs = { ...DEFAULT_PREFS };
 /**
  * id -> record.
  * `{info, status, grade, userScores, transcript, transcriptAvailable, probed,
- *   allowAuto, wantsInteractive, priority, error, probeTimer, probeDelay,
+ *   autoPage, wantsInteractive, priority, error, probeTimer, probeDelay,
  *   gradeTimer, gradeDelay, gradeRequest, promotionSent}`
  * status: idle | probing | queued | fetching | grading | done | nocap | error
  * @type {Map<string, any>}
@@ -95,6 +97,7 @@ const chipsById = new Map();
 
 /** Auto-grade budget for the current page; reset on every navigation. */
 let autoLeft = DEFAULT_PREFS.autoGradeCount;
+let pageGeneration = 0;
 
 /** @type {{id: string}[]} */
 const queue = [];
@@ -108,11 +111,19 @@ let lastUrl = location.href;
 /** @type {any} */
 let scanTimer = null;
 
+const offlineCircuit = createBridgeOfflineCircuit({
+  retry: () => bridgePost(ROUTES.GRADES, { ids: [] }, { timeoutMs: TIMEOUTS.grades }),
+  show: () => showBridgeOfflineNotice(document, openSettings),
+  hide: () => hideBridgeOfflineNotice(document),
+  onOpen: suspendBridgeRetries,
+  onRecover: resumeBridgeRetries,
+});
+
 // ------------------------------------------------------------ yt sequencing ---
 
 // fetchTranscript already awaits a global YT_SLOT grant (Invariant 1); this
 // local chain only keeps our own calls from queueing up behind each other.
-let ytTail = Promise.resolve();
+const queuedTranscript = createTranscriptQueue(fetchTranscript);
 
 /**
  * Fetch a transcript through the local YouTube chain.
@@ -126,13 +137,10 @@ let ytTail = Promise.resolve();
  *   null when the video has no captions
  */
 function fetchTranscriptQueued(videoId) {
-  const run = ytTail.then(async () => {
-    const result = await fetchTranscript(videoId);
+  return queuedTranscript(videoId).then((result) => {
     if (!result || !result.text) return null;
     return { text: result.text, segments: Array.isArray(result.segments) ? result.segments : [] };
   });
-  ytTail = run.then(() => {}, () => {});
-  return run;
 }
 
 /** Text-only view of {@link fetchTranscriptQueued}, for the Discuss button. */
@@ -158,7 +166,7 @@ function ensureRecord(info) {
       transcriptSegments: null,
       transcriptAvailable: false,
       probed: false,
-      allowAuto: false,
+      autoPage: -1,
       wantsInteractive: false,
       priority: 'background',
       error: null,
@@ -168,6 +176,10 @@ function ensureRecord(info) {
       gradeTimer: null,
       gradeRequest: null,
       promotionSent: false,
+      transcriptFailures: 0,
+      errorRetryable: true,
+      errorAction: null,
+      resumeAfterOffline: false,
     };
     videos.set(info.id, rec);
   } else {
@@ -227,6 +239,10 @@ function repaintAll() {
 function queueProbe(id) {
   const rec = videos.get(id);
   if (!rec || rec.probePending) return;
+  if (offlineCircuit.isOpen()) {
+    rec.resumeAfterOffline = true;
+    return;
+  }
   rec.probePending = true;
   finish(id, { status: 'probing' });
   probePending.add(id);
@@ -241,12 +257,14 @@ async function flushProbe() {
   if (!ids.length) return;
   try {
     const res = await bridgePost(ROUTES.GRADES, { ids }, { timeoutMs: TIMEOUTS.grades });
+    offlineCircuit.recordSuccess();
     const grades = (res && res.grades) || {};
     for (const id of ids) applyProbe(id, grades[id]);
   } catch (err) {
     // A 4xx is the bridge answering "no": an unpaired bridge 401s every probe,
     // and retrying it every 30 s forever would leave the whole feed showing a
     // ✨ that silently does nothing. Only transport failures back off.
+    const circuitOpen = offlineCircuit.recordFailure(err);
     const permanent = isPermanentBridgeError(err);
     for (const id of ids) {
       const rec = videos.get(id);
@@ -259,7 +277,8 @@ async function flushProbe() {
       // Transport failure: the ids keep their auto-grade budget and retry with
       // their own backoff while a live consumer still wants them.
       finish(id, { status: 'idle' });
-      scheduleProbeRetry(id);
+      if (circuitOpen) rec.resumeAfterOffline = true;
+      else scheduleProbeRetry(id);
     }
   }
 }
@@ -313,7 +332,7 @@ function maybeAutoGrade(id) {
     enqueue(id, 'interactive');
     return;
   }
-  if (rec.allowAuto && autoLeft > 0) {
+  if (isAutoEligible(rec.autoPage, pageGeneration, scanner.onFeedPage()) && autoLeft > 0) {
     autoLeft -= 1;
     enqueue(id, 'background');
   }
@@ -326,6 +345,10 @@ function maybeAutoGrade(id) {
 function enqueue(id, priority) {
   const rec = videos.get(id);
   if (!rec || rec.status !== 'idle') return;
+  if (offlineCircuit.isOpen()) {
+    rec.resumeAfterOffline = true;
+    return;
+  }
   rec.priority = priority;
   if (priority === 'interactive') rec.wantsInteractive = true;
   finish(id, { status: 'queued', error: null });
@@ -354,12 +377,6 @@ function promote(id) {
   }
 }
 
-/** @param {unknown} err @returns {boolean} the video simply has no captions */
-function isNoCaptions(err) {
-  const message = String((err && err.message) || '');
-  return /no transcript segments|bad video id/i.test(message);
-}
-
 async function workLoop() {
   working = true;
   while (queue.length) {
@@ -380,21 +397,31 @@ async function workLoop() {
         transcript = (fetched && fetched.text) || null;
         rec.transcript = transcript;
         rec.transcriptSegments = (fetched && fetched.segments) || null;
+        rec.transcriptFailures = 0;
         if (!liveConsumer(id)) {
           finish(id, { status: 'idle' });
           continue;
         }
+      }
+      if (offlineCircuit.isOpen()) {
+        rec.resumeAfterOffline = true;
+        finish(id, { status: 'idle' });
+        continue;
       }
       finish(id, { status: 'grading' });
       fireGrade(id, rec.transcriptAvailable ? null : transcript);
       // No sleep here: the transcript fetch is what the YouTube spacing gates,
       // and POST /grade is detached.
     } catch (err) {
-      if (isNoCaptions(err)) {
-        finish(id, { status: 'nocap', error: String((err && err.message) || 'no transcript') });
-      } else {
-        // transport / auth failure: retry the whole step with backoff
-        finish(id, { status: 'idle' });
+      rec.transcriptFailures += 1;
+      const decision = transcriptFailureDecision(err, rec.transcriptFailures);
+      finish(id, {
+        status: decision.state,
+        error: decision.message,
+        errorRetryable: decision.retryable,
+        errorAction: decision.action,
+      });
+      if (decision.retry) {
         scheduleGradeRetry(id);
       }
     }
@@ -442,6 +469,7 @@ function fireGrade(id, transcript) {
  * @param {?object} raw grade payload from the bridge
  */
 function applyGrade(id, raw) {
+  offlineCircuit.recordSuccess();
   const grade = chips.normalizeGrade(raw);
   if (!grade || grade.iq == null) {
     finish(id, { status: 'error', error: 'malformed grade payload' });
@@ -455,6 +483,8 @@ function applyGrade(id, raw) {
     userScores: grade.userScores || null,
     transcriptAvailable: true,
     error: null,
+    errorRetryable: true,
+    errorAction: null,
   });
 }
 
@@ -464,6 +494,7 @@ function applyGrade(id, raw) {
  */
 function onGradeError(id, err) {
   const code = err && err.code;
+  const circuitOpen = offlineCircuit.recordFailure(err);
   if (code === ERR.INTERRUPTED) {
     // The background port died mid-request; the bridge kept grading.
     repollGrades(id).catch(() => {});
@@ -482,7 +513,15 @@ function onGradeError(id, err) {
     finish(id, { status: 'error', error: bridgeErrorText(err) });
     return;
   }
-  // UNREACHABLE / TIMEOUT: transient, keep the tile clickable and retry.
+  if (code === ERR.UNREACHABLE) {
+    finish(id, { status: 'idle' });
+    const rec = videos.get(id);
+    if (circuitOpen) {
+      if (rec) rec.resumeAfterOffline = true;
+    } else scheduleGradeRetry(id);
+    return;
+  }
+  // TIMEOUT: transient, keep the tile clickable and retry.
   finish(id, { status: 'idle' });
   scheduleGradeRetry(id);
 }
@@ -500,12 +539,20 @@ async function repollGrades(id) {
     await sleep(REPOLL_SPACING_MS);
     try {
       const res = await bridgePost(ROUTES.GRADES, { ids: [id] }, { timeoutMs: TIMEOUTS.grades });
+      offlineCircuit.recordSuccess();
       const entry = res && res.grades && res.grades[id];
       if (entry && entry.grade) {
         applyGrade(id, entry.grade);
         return;
       }
-    } catch { /* still down: keep polling until the attempts run out */ }
+    } catch (error) {
+      if (offlineCircuit.recordFailure(error)) {
+        const rec = videos.get(id);
+        if (rec) rec.resumeAfterOffline = true;
+        finish(id, { status: 'idle' });
+        return;
+      }
+    }
   }
   finish(id, { status: 'idle' });
   scheduleGradeRetry(id);
@@ -518,6 +565,10 @@ async function repollGrades(id) {
 function scheduleGradeRetry(id, forcedDelay) {
   const rec = videos.get(id);
   if (!rec || rec.gradeTimer) return;
+  if (offlineCircuit.isOpen()) {
+    rec.resumeAfterOffline = true;
+    return;
+  }
   const delay = forcedDelay || rec.gradeDelay || BACKOFF_START_MS;
   if (!forcedDelay) rec.gradeDelay = Math.min(delay * 2, BACKOFF_MAX_MS);
   rec.gradeTimer = setTimeout(() => {
@@ -560,7 +611,10 @@ function buildChipTip(el, id) {
     return;
   }
   if (rec.status === 'error') {
-    el.textContent = `Grading failed: ${chips.cleanText(rec.error, 200) || 'unknown error'} — click to retry`;
+    const action = rec.errorAction === 'settings'
+      ? ' — click to open settings'
+      : (rec.errorRetryable === false ? '' : ' — click to retry');
+    el.textContent = `Grading failed: ${chips.cleanText(rec.error, 200) || 'unknown error'}${action}`;
     return;
   }
   if (rec.status === 'idle') {
@@ -589,9 +643,15 @@ const chipHandlers = {
         else enqueue(id, 'interactive');
         break;
       case 'error':
+        if (rec.errorRetryable === false) {
+          if (rec.errorAction === 'settings') openSettings();
+          break;
+        }
         rec.error = null;
         rec.status = 'idle';
         rec.wantsInteractive = true;
+        rec.transcriptFailures = 0;
+        rec.gradeDelay = 0;
         // A probe that failed never reached the cache: re-probe rather than
         // spending a YouTube transcript call the bridge may not even need.
         if (!rec.probed) queueProbe(id);
@@ -648,7 +708,7 @@ function processTile(tile, allowAuto) {
   const info = scanner.tileInfo(tile);
   if (!info) return;
   const rec = ensureRecord(info);
-  if (allowAuto) rec.allowAuto = true;
+  if (allowAuto) rec.autoPage = pageGeneration;
   const existing = tile.querySelector('.fiq-chip');
   if (existing && existing.dataset.fiqId !== info.id) {
     // stale binding the revalidation pass has not seen yet: never two chips
@@ -689,8 +749,14 @@ const panel = createWatchPanel({
   retryGrade: (id) => {
     const rec = videos.get(id);
     if (!rec) return;
+    if (rec.errorRetryable === false) {
+      if (rec.errorAction === 'settings') openSettings();
+      return;
+    }
     rec.error = null;
     rec.wantsInteractive = true;
+    rec.transcriptFailures = 0;
+    rec.gradeDelay = 0;
     if (rec.status === 'error' || rec.status === 'nocap') rec.status = 'idle';
     if (rec.status !== 'idle') {
       promote(id);
@@ -743,6 +809,42 @@ function tearDownUi() {
   closeRatePopover();
   hideTip();
   scanner.removeAllChips(chipsById);
+  offlineCircuit.reset();
+}
+
+/** Stop tile-owned retry timers; one shared probe now owns bridge recovery. */
+function suspendBridgeRetries() {
+  if (probeTimer) clearTimeout(probeTimer);
+  probeTimer = null;
+  probePending.clear();
+  for (const { id } of queue.splice(0)) {
+    const rec = videos.get(id);
+    if (!rec) continue;
+    rec.resumeAfterOffline = true;
+    if (rec.status === 'queued') finish(id, { status: 'idle' });
+  }
+  for (const rec of videos.values()) {
+    if (rec.probeTimer) clearTimeout(rec.probeTimer);
+    if (rec.gradeTimer) clearTimeout(rec.gradeTimer);
+    rec.probeTimer = null;
+    rec.gradeTimer = null;
+    rec.probePending = false;
+    if (rec.status === 'probing') {
+      rec.resumeAfterOffline = true;
+      finish(rec.id, { status: 'idle' });
+    }
+  }
+}
+
+/** Resume only records whose live work the shared circuit stopped. */
+function resumeBridgeRetries() {
+  for (const rec of videos.values()) {
+    if (!rec.resumeAfterOffline || !liveConsumer(rec.id) || rec.status !== 'idle') continue;
+    rec.resumeAfterOffline = false;
+    if (!rec.probed) queueProbe(rec.id);
+    else enqueue(rec.id, rec.priority === 'interactive' ? 'interactive' : 'background');
+  }
+  scheduleScan();
 }
 
 function scheduleScan() {
@@ -767,6 +869,7 @@ function tick() {
 
 function onNavigate() {
   lastUrl = location.href;
+  pageGeneration += 1;
   autoLeft = prefs.autoGradeCount;
   hideTip();
   closeRatePopover();
@@ -781,19 +884,20 @@ function start() {
   new MutationObserver(applyTheme).observe(docEl, { attributes: true, attributeFilter: ['dark'] });
   // No `capture: true` scroll listeners on window: YouTube's inner containers
   // scroll constantly and would drown the page in work.
-  new MutationObserver(scheduleScan).observe(docEl, { childList: true, subtree: true });
+  new MutationObserver((records) => scanner.handleScanMutations(records, scheduleScan))
+    .observe(docEl, scanner.SCAN_MUTATION_OPTIONS);
   window.addEventListener('yt-navigate-finish', onNavigate);
 
   installInterestObserver({
     getTileInfo: (tile) => {
       if (!prefs.enabled) return null;
       const info = scanner.tileInfo(tile);
-      return info ? { id: info.id, title: info.title } : null;
+      return info ? { id: info.id, title: info.title, channel: info.channel } : null;
     },
     getWatchInfo: () => {
       if (!prefs.enabled) return null;
       const info = scanner.watchInfo();
-      return info ? { id: info.id, title: info.title } : null;
+      return info ? { id: info.id, title: info.title, channel: info.channel } : null;
     },
   });
 

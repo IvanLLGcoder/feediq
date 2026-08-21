@@ -64,6 +64,12 @@ export function trustBand(trust) {
   return n >= 8 ? 'high' : 'mid';
 }
 
+/** Fact-check retained in the shared record, or carried by a richer grade payload. */
+export function cachedFactcheckOf(rec) {
+  const value = rec && (rec.factcheck || (rec.grade && rec.grade.factcheck));
+  return value && value.trust != null ? value : null;
+}
+
 /**
  * One-line score readout: model axes, the composite, and the user's overlay.
  * @param {?object} grade
@@ -308,11 +314,14 @@ export function createWatchPanel(deps) {
 
   /** @param {object} rec */
   function renderError(rec) {
-    st.tldrEl.textContent = `Grading failed: ${cleanText(rec.error, 200) || 'unknown error'} — `;
+    const actionable = rec.errorRetryable !== false || rec.errorAction === 'settings';
+    st.tldrEl.textContent = `Grading failed: ${cleanText(rec.error, 200) || 'unknown error'}`
+      + (actionable ? ' — ' : '');
     st.factEl.textContent = '';
+    if (!actionable) return;
     const retry = document.createElement('span');
     retry.className = 'fiq-toggle';
-    retry.textContent = 'retry';
+    retry.textContent = rec.errorAction === 'settings' ? 'open settings' : 'retry';
     retry.addEventListener('click', () => {
       if (!st) return;
       st.tldrEl.textContent = 'Grading…';
@@ -333,7 +342,7 @@ export function createWatchPanel(deps) {
     st.renderedGrade = grade;
     st.tldrEl.textContent = cleanText(grade.tldr, CAPS.tldr);
     renderRating(rec);
-    renderFactSection();
+    renderFactSection(rec);
   }
 
   /** Four 1-10 rows pre-filled from `userScores` + the optional comment box. */
@@ -403,9 +412,14 @@ export function createWatchPanel(deps) {
   }
 
   /** Fact-check never auto-runs: it costs a live web search. */
-  function renderFactSection() {
+  function renderFactSection(rec) {
     st.factEl.textContent = '';
     if (!deps.prefs().factcheckEnabled) return;
+    const cached = cachedFactcheckOf(rec);
+    if (cached) {
+      renderFactCheck(st.factEl, cached);
+      return;
+    }
     st.factEl.appendChild(factButton());
   }
 
@@ -434,6 +448,8 @@ export function createWatchPanel(deps) {
     try {
       const res = await requestFactcheck(id, () => !!st && st.id === id);
       if (!st || st.id !== id) return;
+      const rec = deps.getRecord(id);
+      if (rec) rec.factcheck = res;
       renderFactCheck(st.factEl, res);
     } catch (err) {
       if (!st || st.id !== id) return;
