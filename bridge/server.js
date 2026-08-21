@@ -31,7 +31,7 @@ import { rollingWindow, slotLimiter } from './lib/limiter.js';
 import { trimTranscript } from './lib/transcript-trim.js';
 import {
   AXES, GRADE_SCHEMA, GRADE_VERSION, TRANSCRIPT_VERSION, buildPrompt, gradePayload,
-  hasCurrentTranscript, isCurrentGrade, makeNonce, parseGrade, resolveDuration,
+  gradeContentHash, hasCurrentTranscript, isCurrentGrade, makeNonce, parseGrade, resolveDuration,
 } from './lib/grades.js';
 import {
   FACTCHECK_SCHEMA, FACTCHECK_VERSION, buildFactcheckPrompt, factcheckPayload, parseFactcheck,
@@ -232,7 +232,7 @@ export async function start(options = {}) {
   });
   profile.ensure();
 
-  /** videoId -> in-flight grade promise (per-id dedup). */
+  /** videoId + content hash -> in-flight grade promise. */
   const inflightGrades = new Map();
   /** videoId -> in-flight fact-check promise. */
   const inflightFactchecks = new Map();
@@ -293,7 +293,7 @@ export async function start(options = {}) {
 
   // ---------- grading ------------------------------------------------------
 
-  const runGrade = (meta, priority, deadline) => gradeLimiter.run(() => strictRetry({
+  const runGrade = (meta, priority, deadline, contentHash) => gradeLimiter.run(() => strictRetry({
     run: (strict) => providers.runLLM(
       // Fresh nonce per attempt: a retry must not reuse a fence the previous
       // reply may have echoed.
@@ -311,30 +311,43 @@ export async function start(options = {}) {
     parse: parseGrade,
     label: `grade ${meta.videoId}`,
     log,
-  }), { priority, key: `grade:${meta.videoId}` });
+  }), { priority, key: `grade:${meta.videoId}:${contentHash}` });
 
   const gradeVideo = async ({
     videoId, title, channel, durationSec, transcript, segments, priority, deadline,
   }) => {
     const existing = store.getGrade(videoId);
-    if (isCurrentGrade(existing)) return payloadFor(existing, true);
-    if (inflightGrades.has(videoId)) {
-      if (priority === 'interactive') gradeLimiter.promote(`grade:${videoId}`);
-      return inflightGrades.get(videoId);
+    const content = resolveTranscript(transcript, existing);
+    const safeTitle = title ?? existing?.title ?? null;
+    const safeChannel = channel ?? existing?.channel ?? null;
+    const contentHash = gradeContentHash({
+      transcriptText: content.normalizedText,
+      transcriptWords: content.originalWords,
+      title: safeTitle,
+      channel: safeChannel,
+    });
+    const currentContent = {
+      transcript: content.normalizedText,
+      transcriptWords: content.originalWords,
+      title: safeTitle,
+      channel: safeChannel,
+    };
+    if (isCurrentGrade(existing, currentContent)) return payloadFor(existing, true);
+    const inflightKey = `${videoId}:${contentHash}`;
+    if (inflightGrades.has(inflightKey)) {
+      if (priority === 'interactive') gradeLimiter.promote(`grade:${inflightKey}`);
+      return inflightGrades.get(inflightKey);
     }
     const promise = (async () => {
       // The window counts NEW VIDEOS GRADED, so the slot is taken only once the
       // request is about to reach the model: a request rejected for a missing
       // transcript must not eat a five-minute budget it never spent.
-      const content = resolveTranscript(transcript, existing);
       const budget = newGradeWindow.take();
       if (!budget.ok)
         throw Object.assign(
           requestError('too many new videos graded recently', 429),
           { retryAfter: budget.retryAfter },
         );
-      const safeTitle = title ?? existing?.title ?? null;
-      const safeChannel = channel ?? existing?.channel ?? null;
       const duration = resolveDuration({ durationSec, segments });
       const startedAt = Date.now();
       log(`grading ${videoId}${titleForLog(safeTitle)} (${content.originalWords} words, `
@@ -350,7 +363,7 @@ export async function start(options = {}) {
           transcriptWords: content.originalWords,
           profile: profile.read(),
           interests: profile.interests(),
-        }, priority, deadline);
+        }, priority, deadline, contentHash);
       } catch (error) {
         // A provider that cannot even be reached (missing binary, missing key)
         // spent nothing, so the slot goes back: a misconfigured bridge must not
@@ -377,6 +390,8 @@ export async function start(options = {}) {
         transcriptWords: content.originalWords,
         transcriptVersion: TRANSCRIPT_VERSION,
         gradeVersion: GRADE_VERSION,
+        contentHash,
+        confidence: graded.confidence,
         gradedAt: new Date().toISOString(),
       };
       store.putGrade(row);
@@ -386,9 +401,9 @@ export async function start(options = {}) {
       return payloadFor(row, false);
     })();
 
-    inflightGrades.set(videoId, promise);
+    inflightGrades.set(inflightKey, promise);
     try { return await promise; }
-    finally { inflightGrades.delete(videoId); }
+    finally { inflightGrades.delete(inflightKey); }
   };
 
   // ---------- fact-check ---------------------------------------------------
@@ -533,7 +548,9 @@ export async function start(options = {}) {
           model: settings.modelLabel(),
           providerReady: readiness.ready,
           ...(readiness.ready ? {} : { reason: readiness.reason || 'provider not ready' }),
-          gradedCount: store.gradeMarkers().filter(isCurrentGrade).length,
+          // Wrap the predicate: Array#filter's index argument must not become
+          // isCurrentGrade's optional current-content argument.
+          gradedCount: store.gradeMarkers().filter((row) => isCurrentGrade(row)).length,
         }, origin);
       }
 
@@ -622,6 +639,9 @@ export async function start(options = {}) {
           channel: grade.channel,
           tldr: grade.tldr,
           comment,
+          gradeVersion: grade.gradeVersion,
+          transcriptVersion: grade.transcriptVersion,
+          contentHash: grade.contentHash,
           ratedAt: new Date().toISOString(),
         });
         const userScores = userScoresFor(body.videoId);

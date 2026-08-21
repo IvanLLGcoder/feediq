@@ -52,6 +52,7 @@ test('grade happy path: iq math, persistence, cache hit and stored-transcript re
       [8, 7, 6, 5],
     );
     assert.equal(grade.iq, 6.5);
+    assert.equal(grade.confidence, 0.5, 'the fake omits confidence, so the neutral default applies');
     assert.equal(grade.cached, false);
     assert.equal(grade.gradeVersion, 1);
     assert.equal(grade.transcriptAvailable, true);
@@ -68,6 +69,19 @@ test('grade happy path: iq math, persistence, cache hit and stored-transcript re
     assert.equal(second.json.cached, true);
     assert.equal(second.json.iq, 6.5);
     assert.equal(bridge.fake.invocationsOf('grade').length, 1);
+    const health = await bridge.get('/health');
+    assert.equal(health.json.gradedCount, 1);
+
+    // Profile calibration is deliberately outside content identity.
+    writeFileSync(path.join(bridge.dataDir, 'profile.md'), '# changed profile\n', { mode: 0o600 });
+    const afterProfileChange = await bridge.post('/grade', {
+      videoId: 'TESTgrade01', title: 'Measuring the thing', channel: 'Lab Notes',
+      transcript: { text: TRANSCRIPT },
+    });
+    assert.equal(afterProfileChange.status, 200);
+    assert.equal(afterProfileChange.json.cached, true);
+    assert.equal(bridge.fake.invocationsOf('grade').length, 1,
+      'changing only the profile must not invalidate the content cache');
 
     // The stored transcript is served back and is enough to grade a NEW row.
     const stored = await bridge.get('/transcript?v=TESTgrade01');
@@ -78,6 +92,43 @@ test('grade happy path: iq math, persistence, cache hit and stored-transcript re
     assert.equal(missing.status, 404);
   });
 });
+
+test('content hash cache: changed transcript misses, re-grades, then hits in both routes',
+  async () => {
+    await withBridge({ provider: 'claude' }, async (bridge) => {
+      const base = {
+        videoId: 'TESThash001', title: 'Corrected captions', channel: 'Lab Notes',
+      };
+      const first = await bridge.post('/grade', {
+        ...base, transcript: { text: TRANSCRIPT },
+      });
+      assert.equal(first.status, 200);
+      assert.equal(first.json.cached, false);
+
+      const same = await bridge.post('/grade', {
+        ...base, transcript: { text: `  ${TRANSCRIPT.replaceAll(' ', '  ')}  ` },
+      });
+      assert.equal(same.status, 200);
+      assert.equal(same.json.cached, true, 'normalized identical content should hit');
+
+      const correctedTranscript = `${TRANSCRIPT} Corrected captions add a newly verified result.`;
+      const changed = await bridge.post('/grade', {
+        ...base, transcript: { text: correctedTranscript },
+      });
+      assert.equal(changed.status, 200);
+      assert.equal(changed.json.cached, false, 'changed normalized transcript was served from cache');
+      assert.equal(bridge.fake.invocationsOf('grade').length, 2);
+
+      const batch = await bridge.post('/grades', { ids: [base.videoId] });
+      assert.equal(batch.status, 200);
+      assert.equal(batch.json.grades[base.videoId].grade.cached, true);
+      const again = await bridge.post('/grade', {
+        ...base, transcript: { text: correctedTranscript },
+      });
+      assert.equal(again.json.cached, true);
+      assert.equal(bridge.fake.invocationsOf('grade').length, 2);
+    });
+  });
 
 test('long transcript prompts are sampled but measured and stored with the original word count',
   async () => {
@@ -244,6 +295,51 @@ test('rate rejects out-of-range axes and unknown videos', async () => {
     assert.equal(bad.status, 400);
     const empty = await bridge.post('/rate', { videoId: 'TESTrateYY1' });
     assert.equal(empty.status, 400);
+  });
+});
+
+test('a rating keeps the grade identity it was given against after a re-grade', async () => {
+  await withBridge({ provider: 'claude' }, async (bridge) => {
+    const videoId = 'TESTrateID1';
+    const metadata = { videoId, title: 'Identity test', channel: 'Lab Notes' };
+    const first = await bridge.post('/grade', {
+      ...metadata, transcript: { text: TRANSCRIPT },
+    });
+    assert.equal(first.status, 200);
+    const db = new DatabaseSync(path.join(bridge.dataDir, 'feediq.db'));
+    try {
+      const firstGrade = db.prepare('SELECT * FROM grades WHERE videoId = ?').get(videoId);
+      const rated = await bridge.post('/rate', { videoId, insight: 9, comment: 'first grade' });
+      assert.equal(rated.status, 200);
+
+      const second = await bridge.post('/grade', {
+        ...metadata,
+        transcript: { text: `${TRANSCRIPT} This corrected transcript changes the content.` },
+      });
+      assert.equal(second.status, 200);
+      assert.equal(second.json.cached, false);
+      const secondGrade = db.prepare('SELECT * FROM grades WHERE videoId = ?').get(videoId);
+      assert.notEqual(firstGrade.contentHash, secondGrade.contentHash);
+
+      const history = db.prepare('SELECT * FROM ratingHistory WHERE videoId = ? ORDER BY id').all(videoId);
+      assert.equal(history.length, 1);
+      assert.equal(history[0].contentHash, firstGrade.contentHash);
+      assert.equal(history[0].gradeVersion, firstGrade.gradeVersion);
+      assert.equal(history[0].transcriptVersion, firstGrade.transcriptVersion);
+      assert.deepEqual(
+        [history[0].modelInsight, history[0].modelDepth,
+          history[0].modelCraft, history[0].modelNovelty],
+        [firstGrade.insight, firstGrade.depth, firstGrade.craft, firstGrade.novelty],
+      );
+      assert.notEqual(history[0].contentHash, secondGrade.contentHash,
+        'the existing rating followed the replacement grade');
+
+      // The compatibility/latest view remains per-video for the client and refine loop.
+      const latest = db.prepare('SELECT * FROM feedback WHERE videoId = ?').get(videoId);
+      assert.equal(latest.contentHash, firstGrade.contentHash);
+      const currentPayload = await bridge.post('/grades', { ids: [videoId] });
+      assert.equal(currentPayload.json.grades[videoId].grade.userScores.insight, 9);
+    } finally { db.close(); }
   });
 });
 

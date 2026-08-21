@@ -10,7 +10,7 @@
 //   3. MEASURED FACTS are evidence, not a verdict, and the words/min line is
 //      omitted entirely rather than computed against a guessed duration.
 
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   CAPS, clampScore, sanitizeBlock, sanitizeLine, stripFences,
 } from './security.js';
@@ -19,6 +19,15 @@ import {
 export const GRADE_VERSION = 1;
 /** Bumped when transcript normalization changes. */
 export const TRANSCRIPT_VERSION = 1;
+
+/** Neutral when the model omits confidence: neither strong nor unsupported. */
+export const DEFAULT_CONFIDENCE = 0.5;
+/**
+ * Presentation below this point should avoid asserting that a video is below
+ * the viewer's bar. 0.6 requires modest positive transcript support while
+ * leaving confidence entirely outside grade axes and IQ.
+ */
+export const PRESENTATION_CONFIDENCE_THRESHOLD = 0.6;
 
 /** The four axes, in display order. All are integers 1-10, higher is better. */
 export const AXES = Object.freeze(['insight', 'depth', 'craft', 'novelty']);
@@ -35,6 +44,7 @@ export const GRADE_SCHEMA = Object.freeze({
     depth: { type: 'integer' },
     craft: { type: 'integer' },
     novelty: { type: 'integer' },
+    confidence: { type: 'number', minimum: 0, maximum: 1 },
     listenable: { type: 'boolean' },
     glance: { type: 'string' },
     tldr: { type: 'string' },
@@ -150,7 +160,7 @@ export function buildPrompt(input, strict = false) {
   return `You are a smart QUALITY FILTER for YouTube, not a recommendation algorithm. Your primary job is to protect the viewer's time from repetitive, derivative, shallow, padded content and to surface videos that genuinely stimulate the viewer's mind. Read the viewer profile only to calibrate their prior knowledge and quality bar — NEVER boost a video merely because its topic or channel matches their interests, and never punish a strong video merely because its topic is unfamiliar. A favorite-topic video can score very low; an unexpected-topic video can score very high.
 
 Read the video info and complete transcript. Respond with STRICT JSON only — a single JSON object, no markdown fences, no commentary:
-{"lang": "<two-letter code of the language the TRANSCRIPT is written in>", "insight": <integer 1-10>, "depth": <integer 1-10>, "craft": <integer 1-10>, "novelty": <integer 1-10>, "listenable": <true|false>, "glance": "<3-8 words: what the video visually is>", "tldr": "<2-3 sentences: what the video actually contains and concludes>"}
+{"lang": "<two-letter code of the language the TRANSCRIPT is written in>", "insight": <integer 1-10>, "depth": <integer 1-10>, "craft": <integer 1-10>, "novelty": <integer 1-10>, "confidence": <number 0-1>, "listenable": <true|false>, "glance": "<3-8 words: what the video visually is>", "tldr": "<2-3 sentences: what the video actually contains and concludes>"}
 
 All four axes are integers 1-10 and HIGHER IS ALWAYS BETTER.
 
@@ -159,6 +169,8 @@ FIRST determine the language the transcript itself is written in and put its cod
 listenable = true only when the video works as pure audio, podcast-style: nothing essential is shown that is not also said. Gameplay, demos, charts, visual comedy => false. glance = the visual format in 3-8 words, e.g. "talking head with occasional slides", "gameplay with voiceover", "animated explainer", "b-roll montage over narration".
 
 JSON keys stay in English exactly as listed.
+
+confidence = how strongly THIS SAMPLED TRANSCRIPT supports the judgement, from 0 (the transcript is not usable evidence) to 1 (it clearly supports the scores). Lower it for missing passages, garbled or auto-generated captions, a heavily sampled long transcript, or a mostly non-verbal video whose essential evidence is visual. This is evidence coverage, NOT general self-assurance, and it must not change any axis score.
 
 insight = IS THIS WORTH THE VIEWER'S TIME: how much it genuinely stimulates the viewer's mind — new information, new ideas or perspectives, better mental models, a meaningfully clearer understanding — relative to the minutes it costs (use the duration and the viewer's prior knowledge). This is NOT search-engine utility: a video does not need to be practical or actionable to score high; making the viewer genuinely think IS value. Entertainment is NOT a penalty when it is the vehicle for real substance — humor, story or spectacle carrying actual information or ideas is fine; entertainment with nothing underneath scores low. Mere topic relevance is NOT insight. A polished overview of facts the viewer already knows scores LOW; a 40-minute video hiding 5 minutes of substance scores LOW even if that substance is good; a tight video delivering one genuinely new idea scores HIGH. What counts as new is relative to the viewer: on topics OUTSIDE their home domains their prior knowledge is LOW, so well-researched, genuinely novel material there stimulates MORE, not less — do not reserve high insight for their specialty subjects.
 
@@ -223,12 +235,49 @@ export function computeIq({ insight, depth, craft, novelty }) {
 }
 
 /**
+ * Confidence is presentation metadata, never a grading input. Missing or
+ * non-finite values land at a neutral midpoint; finite values are clamped.
+ * @param {unknown} value
+ * @returns {number}
+ */
+export function clampConfidence(value) {
+  if (value == null || value === '' || typeof value === 'boolean') return DEFAULT_CONFIDENCE;
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return DEFAULT_CONFIDENCE;
+  return Math.min(1, Math.max(0, numeric));
+}
+
+/**
+ * Stable identity of exactly the content fields named by the cache contract.
+ * Title/channel use the same sanitization as buildPrompt, so two inputs that
+ * render identically do not cause a needless miss. Profile, interests,
+ * duration and video id are deliberately absent.
+ * @param {{transcript?: string, transcriptText?: string, transcriptWords?: number,
+ *   title?: string|null, channel?: string|null}} input
+ * @returns {string}
+ */
+export function gradeContentHash(input) {
+  const transcript = String(input?.transcriptText ?? input?.transcript ?? '');
+  const words = Number.isFinite(Number(input?.transcriptWords))
+    ? Number(input.transcriptWords)
+    : 0;
+  const identity = [
+    transcript,
+    sanitizeLine(input?.title, 500) || '',
+    sanitizeLine(input?.channel, 300) || '',
+    words,
+  ];
+  return createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+}
+
+/**
  * Parse, sanitize and clamp a grade reply. Throws on anything unusable so the
  * caller's strict retry gets a second chance: a non-finite axis would bind as
  * SQL NULL, and a NULL axis is exactly what marks a row stale.
  * @param {unknown} text
  * @returns {{lang: string, insight: number, depth: number, craft: number,
- *   novelty: number, iq: number, listenable: boolean, glance: string, tldr: string}}
+ *   novelty: number, iq: number, confidence: number, listenable: boolean,
+ *   glance: string, tldr: string}}
  */
 export function parseGrade(text) {
   const raw = extractJson(text);
@@ -250,6 +299,7 @@ export function parseGrade(text) {
     lang: /^[a-z]{2,3}$/.test(lang) ? lang : '',
     ...out,
     iq: computeIq(out),
+    confidence: clampConfidence(raw.confidence),
     listenable: raw.listenable === true || raw.listenable === 'true',
     glance,
     tldr,
@@ -261,19 +311,23 @@ export function parseGrade(text) {
  * call it; no route may inline the test. Version-mismatched rows are misses and
  * are refreshed lazily when encountered, never batch re-graded.
  *
- * Works both on full rows and on the column projection used for counting
- * (which carries `transcriptLen` instead of the transcript itself).
+ * Cache-only probes and health counts pass full stored rows so the stored hash
+ * is checked against the transcript and metadata beside it.
  * @param {any} row
+ * @param {any} [currentContent] normalized content currently supplied; the
+ *   stored row is the current content for cache-only probes and health counts
  * @returns {boolean}
  */
-export function isCurrentGrade(row) {
+export function isCurrentGrade(row, currentContent = row) {
   if (!row) return false;
   if (row.gradeVersion !== GRADE_VERSION) return false;
   if (row.transcriptVersion !== TRANSCRIPT_VERSION) return false;
+  if (!/^[0-9a-f]{64}$/.test(String(row.contentHash || ''))) return false;
   const hasTranscript = typeof row.transcript === 'string'
     ? row.transcript.length > 0
     : Number(row.transcriptLen) > 0;
   if (!hasTranscript) return false;
+  if (gradeContentHash(currentContent) !== row.contentHash) return false;
   return AXES.every((axis) => Number.isFinite(Number(row[axis])) && row[axis] !== null);
 }
 
@@ -309,6 +363,7 @@ export function gradePayload(row, { cached, userScores = null }) {
     videoId: row.videoId,
     iq: computeIq(axes),
     ...axes,
+    confidence: clampConfidence(row.confidence),
     listenable: !!row.listenable,
     glance: sanitizeLine(row.glance, CAPS.glance) || null,
     tldr: sanitizeBlock(row.tldr, CAPS.tldr),
