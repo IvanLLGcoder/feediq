@@ -127,7 +127,10 @@ test('the userscript runtime is the only extension source allowed to name the ma
     for (const entry of readdirSync(dir)) {
       const full = path.join(dir, entry);
       if (statSync(full).isDirectory()) walk(full);
-      else if (entry.endsWith('.js') && /\bGM\./.test(readFileSync(full, 'utf8'))) {
+      // `\bGM\b`, not `GM.`: Safari's manager exposes GM as a SCOPED
+      // identifier, so the runtime reads the bare name — and a second file
+      // doing the same must still be caught.
+      else if (entry.endsWith('.js') && /\bGM\b/.test(readFileSync(full, 'utf8'))) {
         found.push(path.relative(ROOT, full));
       }
     }

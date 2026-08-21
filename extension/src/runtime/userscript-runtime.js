@@ -4,6 +4,22 @@ import { BridgeError } from '../shared/bridge-errors.js';
 import { DEFAULT_PREFS, PREF_KEYS, isValidPref, mergePrefs } from '../shared/pref-model.js';
 import { ERR, TIMEOUTS, isRoutePath, routePath } from '../shared/protocol.js';
 
+/**
+ * The userscript manager's GM object.
+ *
+ * Safari's Userscripts app runs the script inside a wrapper where `GM` is a
+ * SCOPED identifier, not a property of the global object — reading
+ * the global object there returns undefined and makes a healthy manager
+ * look like one that grants nothing. A bare `typeof` check is safe on an
+ * undeclared identifier, so this resolves the scoped binding first and falls
+ * back to the global for managers (and test shims) that expose it there.
+ * @returns {any} the GM object, or undefined when there is none
+ */
+function gm() {
+  if (typeof GM !== 'undefined' && GM) return GM;
+  return /** @type {any} */ (globalThis).GM;
+}
+
 const PREFS_STORAGE_KEY = 'feediq:prefs:v1';
 const TOKEN_STORAGE_KEY = 'feediq:bridge-token:v1';
 const YOUTUBE_STAMP_KEY = 'feediq:last-youtube-call:v1';
@@ -24,7 +40,7 @@ let lockNoticeShown = false;
  */
 export function missingUserscriptApis() {
   const required = ['xmlHttpRequest', 'getValue', 'setValue', 'addStyle'];
-  const api = globalThis.GM;
+  const api = gm();
   return required.filter((name) => !api || typeof api[name] !== 'function');
 }
 
@@ -38,7 +54,7 @@ export function setUserscriptSurface(handlers) {
 
 /** Inject already-built CSS through the userscript manager. @param {string} css */
 export function addUserscriptStyle(css) {
-  return globalThis.GM.addStyle(css);
+  return gm().addStyle(css);
 }
 
 /** @param {string} route @returns {number} */
@@ -128,7 +144,7 @@ export async function bridgeRequest(route, method, body, opts = {}) {
     if (method === 'POST') details.data = JSON.stringify(body ?? {});
     try {
       const transport = typeof globalThis.__fiqTransport === 'function'
-        ? globalThis.__fiqTransport : globalThis.GM.xmlHttpRequest.bind(globalThis.GM);
+        ? globalThis.__fiqTransport : gm().xmlHttpRequest.bind(gm());
       handle = transport(details);
       if (handle && typeof handle.then === 'function') {
         handle.then(onload, onerror);
@@ -156,8 +172,8 @@ export async function getPrefs() {
   let stored = {};
   let token = '';
   try {
-    stored = await globalThis.GM.getValue(PREFS_STORAGE_KEY, {});
-    token = await globalThis.GM.getValue(TOKEN_STORAGE_KEY, '');
+    stored = await gm().getValue(PREFS_STORAGE_KEY, {});
+    token = await gm().getValue(TOKEN_STORAGE_KEY, '');
   } catch {
     return { ...DEFAULT_PREFS };
   }
@@ -201,9 +217,9 @@ export async function setPrefs(patch) {
     if (key !== 'bridgeToken') publicPrefs[key] = next[key];
   }
   if (changed.some((key) => key !== 'bridgeToken')) {
-    await globalThis.GM.setValue(PREFS_STORAGE_KEY, publicPrefs);
+    await gm().setValue(PREFS_STORAGE_KEY, publicPrefs);
   }
-  if (changed.includes('bridgeToken')) await globalThis.GM.setValue(TOKEN_STORAGE_KEY, next.bridgeToken);
+  if (changed.includes('bridgeToken')) await gm().setValue(TOKEN_STORAGE_KEY, next.bridgeToken);
 
   const publicChanged = changed.filter((key) => key !== 'bridgeToken');
   if (publicChanged.length) {
@@ -244,10 +260,10 @@ export async function youtubeRequest(url, init) {
   /** @type {Promise<Response>|null} */
   let responsePromise = null;
   await nav.locks.request(YOUTUBE_LOCK, async () => {
-    const previous = Number(await globalThis.GM.getValue(YOUTUBE_STAMP_KEY, 0)) || 0;
+    const previous = Number(await gm().getValue(YOUTUBE_STAMP_KEY, 0)) || 0;
     const wait = previous + YOUTUBE_SPACING_MS - Date.now();
     if (wait > 0) await sleep(wait);
-    await globalThis.GM.setValue(YOUTUBE_STAMP_KEY, Date.now());
+    await gm().setValue(YOUTUBE_STAMP_KEY, Date.now());
     responsePromise = fetch(url, { ...init, credentials: 'include' });
   });
   const response = await responsePromise;

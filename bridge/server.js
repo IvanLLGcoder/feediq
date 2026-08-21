@@ -45,7 +45,7 @@ import {
 /** Mirrors DEFAULT_BRIDGE_PORT in extension/src/shared/constants.js. */
 export const DEFAULT_PORT = 8490;
 /** Reported by /health; the extension shows it next to the status dot. */
-export const VERSION = '0.1.0';
+export const VERSION = '0.2.0';
 
 const MIN_NODE_MAJOR = 24;
 const MAX_BODY_BYTES = 5 * 1024 * 1024;

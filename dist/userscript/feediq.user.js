@@ -2883,6 +2883,13 @@ ${transcript}` : head;
   }
 
   // extension/src/runtime/userscript-runtime.js
+  function gm() {
+    if (typeof GM !== "undefined" && GM) return GM;
+    return (
+      /** @type {any} */
+      globalThis.GM
+    );
+  }
   var PREFS_STORAGE_KEY = "feediq:prefs:v1";
   var TOKEN_STORAGE_KEY = "feediq:bridge-token:v1";
   var YOUTUBE_STAMP_KEY = "feediq:last-youtube-call:v1";
@@ -2894,14 +2901,14 @@ ${transcript}` : head;
   var lockNoticeShown = false;
   function missingUserscriptApis() {
     const required = ["xmlHttpRequest", "getValue", "setValue", "addStyle"];
-    const api = globalThis.GM;
+    const api = gm();
     return required.filter((name) => !api || typeof api[name] !== "function");
   }
   function setUserscriptSurface(handlers) {
     surface = handlers && typeof handlers === "object" ? handlers : {};
   }
   function addUserscriptStyle(css) {
-    return globalThis.GM.addStyle(css);
+    return gm().addStyle(css);
   }
   function timeoutFor(route) {
     return TIMEOUTS[routePath(route).slice(1)] ?? TIMEOUTS.health;
@@ -2981,7 +2988,7 @@ ${transcript}` : head;
       };
       if (method === "POST") details.data = JSON.stringify(body ?? {});
       try {
-        const transport = typeof globalThis.__fiqTransport === "function" ? globalThis.__fiqTransport : globalThis.GM.xmlHttpRequest.bind(globalThis.GM);
+        const transport = typeof globalThis.__fiqTransport === "function" ? globalThis.__fiqTransport : gm().xmlHttpRequest.bind(gm());
         handle = transport(details);
         if (handle && typeof handle.then === "function") {
           handle.then(onload, onerror);
@@ -3003,8 +3010,8 @@ ${transcript}` : head;
     let stored = {};
     let token = "";
     try {
-      stored = await globalThis.GM.getValue(PREFS_STORAGE_KEY, {});
-      token = await globalThis.GM.getValue(TOKEN_STORAGE_KEY, "");
+      stored = await gm().getValue(PREFS_STORAGE_KEY, {});
+      token = await gm().getValue(TOKEN_STORAGE_KEY, "");
     } catch {
       return { ...DEFAULT_PREFS };
     }
@@ -3042,9 +3049,9 @@ ${transcript}` : head;
       if (key !== "bridgeToken") publicPrefs[key] = next[key];
     }
     if (changed.some((key) => key !== "bridgeToken")) {
-      await globalThis.GM.setValue(PREFS_STORAGE_KEY, publicPrefs);
+      await gm().setValue(PREFS_STORAGE_KEY, publicPrefs);
     }
-    if (changed.includes("bridgeToken")) await globalThis.GM.setValue(TOKEN_STORAGE_KEY, next.bridgeToken);
+    if (changed.includes("bridgeToken")) await gm().setValue(TOKEN_STORAGE_KEY, next.bridgeToken);
     const publicChanged = changed.filter((key) => key !== "bridgeToken");
     if (publicChanged.length) {
       notifyPrefListeners(publicChanged);
@@ -3070,10 +3077,10 @@ ${transcript}` : head;
     }
     let responsePromise = null;
     await nav.locks.request(YOUTUBE_LOCK, async () => {
-      const previous = Number(await globalThis.GM.getValue(YOUTUBE_STAMP_KEY, 0)) || 0;
+      const previous = Number(await gm().getValue(YOUTUBE_STAMP_KEY, 0)) || 0;
       const wait = previous + YOUTUBE_SPACING_MS - Date.now();
       if (wait > 0) await sleep3(wait);
-      await globalThis.GM.setValue(YOUTUBE_STAMP_KEY, Date.now());
+      await gm().setValue(YOUTUBE_STAMP_KEY, Date.now());
       responsePromise = fetch(url, { ...init, credentials: "include" });
     });
     const response = await responsePromise;

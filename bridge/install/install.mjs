@@ -232,6 +232,41 @@ export async function waitForHealth(options) {
   return null;
 }
 
+
+/**
+ * Poll until launchd no longer knows the job. `bootout` is asynchronous, and
+ * bootstrapping over a job that is still being torn down fails.
+ * @param {string} domain
+ * @param {number} [timeoutMs]
+ */
+async function waitForJobGone(domain, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const out = launchctl(['print', `${domain}/${LABEL}`], { ignoreFailure: true });
+    if (out === null) return;
+    await new Promise((resolve) => { setTimeout(resolve, 200); });
+  }
+}
+
+/**
+ * Bootstrap the job, retrying the transient teardown race a few times. Any
+ * other failure is raised immediately with launchctl's own message.
+ * @param {string} domain
+ * @param {string} target plist path
+ */
+async function bootstrapWithRetry(domain, target, attempts = 4) {
+  for (let i = 1; ; i++) {
+    try {
+      launchctl(['bootstrap', domain, target]);
+      return;
+    } catch (err) {
+      const transient = /Input\/output error|Bootstrap failed: 5\b/.test(String(err && err.message));
+      if (!transient || i >= attempts) throw err;
+      await new Promise((resolve) => { setTimeout(resolve, 500 * i); });
+    }
+  }
+}
+
 /**
  * @param {{dryRun: boolean, dataDir: string, custom: boolean}} opts
  */
@@ -263,7 +298,12 @@ async function installMacOS(opts) {
 
   const domain = `gui/${userInfo().uid}`;
   launchctl(['bootout', `${domain}/${LABEL}`], { ignoreFailure: true });
-  launchctl(['bootstrap', domain, target]);
+  // `bootout` returns before launchd has finished tearing the job down, and a
+  // `bootstrap` that lands in that window fails with EIO — which is what a
+  // second install, i.e. every upgrade, would hit. Wait for the job to actually
+  // disappear, then still allow a retry.
+  await waitForJobGone(domain);
+  await bootstrapWithRetry(domain, target);
   launchctl(['kickstart', '-k', `${domain}/${LABEL}`]);
 
   const token = await waitForHealth({ tokenPath: p.tokenPath });

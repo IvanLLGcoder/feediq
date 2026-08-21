@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import { userscriptMetadata } from '../tools/build.mjs';
+import { VERSION as BRIDGE_VERSION } from '../bridge/server.js';
 
 const readJson = (url) => JSON.parse(readFileSync(url, 'utf8'));
 
@@ -17,4 +18,9 @@ test('package version matches the base manifest, userscript metadata and latest 
   assert.equal(manifest.version, pkg.version);
   assert.equal(metadataVersion, pkg.version);
   assert.equal(heading, pkg.version);
+  // The bridge cannot read package.json — it is copied into the data directory
+  // without one — so its constant is pinned here instead. A /health that
+  // reports a different version than the client is how a bug report starts
+  // with two wrong facts.
+  assert.equal(BRIDGE_VERSION, pkg.version);
 });
