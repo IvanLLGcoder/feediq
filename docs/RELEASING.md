@@ -16,13 +16,20 @@ the one check tests cannot make — that the git tag agrees too.
 3. **Bump the version.** `npm version 0.2.0 --no-git-tag-version`, then run
    `npm test` — the version-agreement test tells you every other file that still
    disagrees.
-4. **Commit and tag.**
+4. **Rebuild the committed userscript.** `dist/userscript/` is tracked on
+   purpose: `@downloadURL` and `@updateURL` point at raw paths on `main`, so the
+   file people install and the file update checks read are the ones in the
+   repository. Run `node tools/build.mjs --target=userscript` and commit both
+   `feediq.user.js` and `feediq.meta.js` with the version bump — a release whose
+   metadata says 0.2.0 while the raw file still says 0.1.0 silently breaks every
+   installed copy's update check.
+5. **Commit and tag.**
    ```sh
    git commit -am "Release 0.2.0"
    git tag v0.2.0
    git push && git push --tags
    ```
-5. **Review the draft.** The `release` workflow builds from a clean checkout,
+6. **Review the draft.** The `release` workflow builds from a clean checkout,
    attaches the two extension zips, `feediq.user.js`, `feediq.meta.js` and
    `SHA256SUMS.txt`, attaches build provenance, and opens a **draft** release.
    Read the generated notes, paste the changelog section at the top, publish.
