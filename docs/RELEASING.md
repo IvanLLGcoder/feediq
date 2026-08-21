@@ -53,10 +53,14 @@ Node major version:
 ```sh
 git checkout v0.2.0
 npm ci
-node tools/gen-icons.mjs
 node tools/build.mjs --target=all
 shasum -a 256 dist/*.zip dist/userscript/feediq.user.js   # sha256sum on Linux
 ```
+
+Do **not** run `tools/gen-icons.mjs` first. The icons are committed artifacts and
+a PNG's pixel data is deflate-compressed, so regenerating them under a different
+zlib produces different bytes and the archive hash will not match. The release
+job packages the tree exactly as tagged, for the same reason.
 
 The hashes must match `SHA256SUMS.txt` on the release. Firefox add-on review
 requires exactly this property, and it is the only reason to trust a downloaded

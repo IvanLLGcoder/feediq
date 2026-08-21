@@ -93,11 +93,15 @@ jobs:
           FEEDIQ_OFFLINE: '1'
           FEEDIQ_TEST: '1'
 
-      - name: Icons
-        run: node tools/gen-icons.mjs
-
       - name: Build
         run: node tools/build.mjs --target=all
+
+      # After the build, so the uploaded archives match the committed tree: the
+      # generator's PNG output depends on the platform's zlib, and regenerating
+      # before packaging would make CI's artifacts differ from a local build of
+      # the same commit. This step only proves the generator still runs.
+      - name: Icon generator still runs
+        run: node tools/gen-icons.mjs
 
       - uses: actions/upload-artifact@v4
         with:

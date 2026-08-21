@@ -52,9 +52,12 @@ jobs:
           FEEDIQ_TEST: '1'
 
       - name: Build every target
-        run: |
-          node tools/gen-icons.mjs
-          node tools/build.mjs --target=all
+        # Deliberately does NOT regenerate the icons. They are committed
+        # artifacts, and a PNG's pixel data is deflate-compressed, so
+        # regenerating them under a different zlib produces different bytes —
+        # which would make the published checksums impossible to reproduce from
+        # the tag. The release packages the tree exactly as tagged.
+        run: node tools/build.mjs --target=all
 
       - name: Checksums
         run: |
