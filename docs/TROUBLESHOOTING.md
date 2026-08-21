@@ -55,8 +55,11 @@ is reaching the bridge through something unexpected — please report it with th
 
 ## Chips spin forever, or a video never gets graded
 
-- **A CLI provider is not signed in.** `/health` reports the provider as not
-  ready. Run the provider's own CLI once by hand and complete its login.
+- **A CLI provider is not signed in.** This is the common one, and `/health`
+  will *not* catch it: readiness only checks that the binary exists, not that
+  it has a session. Run the provider's own CLI once by hand — if it asks you to
+  log in, that was the problem. The failure shows up as a grade that errors
+  rather than one that never starts.
 - **The model is slow.** A grade has a long timeout on purpose: a full
   transcript through a large model can take minutes. The chip shows the wait
   rather than failing early.

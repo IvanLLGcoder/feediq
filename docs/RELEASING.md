@@ -55,7 +55,7 @@ git checkout v0.2.0
 npm ci
 node tools/gen-icons.mjs
 node tools/build.mjs --target=all
-sha256sum dist/*.zip dist/userscript/feediq.user.js
+shasum -a 256 dist/*.zip dist/userscript/feediq.user.js   # sha256sum on Linux
 ```
 
 The hashes must match `SHA256SUMS.txt` on the release. Firefox add-on review

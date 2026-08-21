@@ -146,13 +146,21 @@ for you.
 
 ## Privacy
 
-FeedIQ has no servers. There is no account, no telemetry, no analytics, and no
-network destination other than the model provider you configured yourself.
+FeedIQ has no servers of its own. There is no account, no telemetry and no
+analytics, and the bridge talks to exactly one outside service: the model
+provider you configured yourself.
+
+Two other things do leave the browser, both because you asked for them: FeedIQ
+fetches transcripts from youtube.com, using your own session, the same way the
+site's transcript panel does — and "Discuss with Claude" opens claude.ai in a new
+tab after putting the transcript on your clipboard. Nothing is sent to the author
+of this project, ever.
 
 | What | Where it goes |
 |---|---|
 | Video ids, titles, channels, transcripts | Your machine — SQLite in your user data directory |
 | Your ratings and the profile they build | Your machine, same database and a plain `profile.md` you can read |
+| A transcript request | **youtube.com**, with your own session — the same call the site's transcript panel makes |
 | The grading prompt: a sampled transcript, title, channel, your profile | **Your chosen provider**, and nowhere else |
 | Provider API keys | `llm-keys.json` beside the database, mode 0600 — never the browser, never the database, never a log |
 | Anything at all | Never to the author of this project |
