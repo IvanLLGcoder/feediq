@@ -25,6 +25,7 @@ const TABLES = [
      transcriptVersion INTEGER,
      gradeVersion INTEGER,
      contentHash TEXT,
+     durationSec REAL,
      confidence REAL,
      gradedAt TEXT
    )`,
@@ -66,6 +67,7 @@ const TABLES = [
      gradeVersion INTEGER,
      transcriptVersion INTEGER,
      contentHash TEXT,
+     identityMatched INTEGER CHECK (identityMatched IS NULL OR identityMatched IN (0, 1)),
      ratedAt TEXT,
      CHECK (legacyKey IS NOT NULL OR
        (gradeVersion IS NOT NULL AND transcriptVersion IS NOT NULL AND contentHash IS NOT NULL))
@@ -111,6 +113,11 @@ const ADDITIVE = [
     sql: 'ALTER TABLE grades ADD COLUMN confidence REAL',
   },
   {
+    table: 'grades',
+    column: 'durationSec',
+    sql: 'ALTER TABLE grades ADD COLUMN durationSec REAL',
+  },
+  {
     table: 'feedback',
     column: 'gradeVersion',
     sql: 'ALTER TABLE feedback ADD COLUMN gradeVersion INTEGER',
@@ -130,6 +137,11 @@ const ADDITIVE = [
     column: 'factcheckVersion',
     sql: 'ALTER TABLE factchecks ADD COLUMN factcheckVersion INTEGER',
   },
+  {
+    table: 'ratingHistory',
+    column: 'identityMatched',
+    sql: 'ALTER TABLE ratingHistory ADD COLUMN identityMatched INTEGER',
+  },
 ];
 
 // Existing feedback rows are the complete rating data available to an old
@@ -137,7 +149,9 @@ const ADDITIVE = [
 // stay NULL because pre-hash software could not know the content hash; joining
 // them to today's grade would silently invent an attribution.
 const DATA_MIGRATIONS = [
-  `INSERT OR IGNORE INTO ratingHistory
+  {
+    version: 3,
+    sql: `INSERT OR IGNORE INTO ratingHistory
     (legacyKey, videoId, userInsight, userDepth, userCraft, userNovelty,
      modelInsight, modelDepth, modelCraft, modelNovelty,
      title, channel, tldr, comment, gradeVersion, transcriptVersion, contentHash, ratedAt)
@@ -146,10 +160,11 @@ const DATA_MIGRATIONS = [
      modelInsight, modelDepth, modelCraft, modelNovelty,
      title, channel, tldr, comment, NULL, NULL, NULL, ratedAt
    FROM feedback`,
+  },
 ];
 
 /** Bumped whenever TABLES/ADDITIVE change; informational only. */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 /**
  * Create the schema and apply every additive migration.
@@ -165,9 +180,8 @@ export function applyMigrations(db) {
       const columns = db.prepare(`PRAGMA table_info(${migration.table})`).all();
       if (!columns.some((row) => row.name === migration.column)) db.exec(migration.sql);
     }
-    if (previousVersion < SCHEMA_VERSION) {
-      for (const sql of DATA_MIGRATIONS) db.exec(sql);
-    }
+    for (const migration of DATA_MIGRATIONS)
+      if (previousVersion < migration.version) db.exec(migration.sql);
     // user_version is the commit marker: never advance it before every DDL
     // statement has succeeded inside the same transaction.
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);

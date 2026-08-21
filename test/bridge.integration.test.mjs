@@ -23,7 +23,7 @@ import { createSettings } from '../bridge/lib/settings.js';
 import { PINNED_CHROME_ORIGIN } from '../bridge/lib/security.js';
 import { FACTCHECK_VERSION } from '../bridge/lib/factcheck.js';
 import { MAX_PROMPT_WORDS, TRIM_MARKER } from '../bridge/lib/transcript-trim.js';
-import { waitForHealth } from '../bridge/install/install.mjs';
+import { installBridgeFiles, waitForHealth } from '../bridge/install/install.mjs';
 import { uninstallMacOS } from '../bridge/install/uninstall.mjs';
 
 const MOZ_ORIGIN = 'moz-extension://11111111-2222-3333-4444-555555555555';
@@ -55,6 +55,8 @@ test('grade happy path: iq math, persistence, cache hit and stored-transcript re
     assert.equal(grade.confidence, 0.5, 'the fake omits confidence, so the neutral default applies');
     assert.equal(grade.cached, false);
     assert.equal(grade.gradeVersion, 1);
+    assert.equal(grade.transcriptVersion, 1);
+    assert.match(grade.contentHash, /^[0-9a-f]{64}$/);
     assert.equal(grade.transcriptAvailable, true);
     assert.equal(grade.userScores, null);
     assert.equal(grade.model, 'claude:haiku');
@@ -326,6 +328,8 @@ test('a rating keeps the grade identity it was given against after a re-grade', 
       assert.equal(history[0].contentHash, firstGrade.contentHash);
       assert.equal(history[0].gradeVersion, firstGrade.gradeVersion);
       assert.equal(history[0].transcriptVersion, firstGrade.transcriptVersion);
+      assert.equal(history[0].identityMatched, null,
+        'an older client has no submitted identity to compare');
       assert.deepEqual(
         [history[0].modelInsight, history[0].modelDepth,
           history[0].modelCraft, history[0].modelNovelty],
@@ -340,6 +344,74 @@ test('a rating keeps the grade identity it was given against after a re-grade', 
       const currentPayload = await bridge.post('/grades', { ids: [videoId] });
       assert.equal(currentPayload.json.grades[videoId].grade.userScores.insight, 9);
     } finally { db.close(); }
+  });
+});
+
+test('a delayed rating records the displayed grade identity after a newer re-grade', async () => {
+  await withBridge({ provider: 'claude' }, async (bridge) => {
+    const videoId = 'TESTrateID2';
+    const metadata = { videoId, title: 'Reverse identity test', channel: 'Lab Notes' };
+    const displayed = await bridge.post('/grade', {
+      ...metadata, transcript: { text: TRANSCRIPT },
+    });
+    assert.equal(displayed.status, 200);
+    const displayedIdentity = {
+      gradeVersion: displayed.json.gradeVersion,
+      transcriptVersion: displayed.json.transcriptVersion,
+      contentHash: displayed.json.contentHash,
+    };
+
+    const replacement = await bridge.post('/grade', {
+      ...metadata,
+      transcript: { text: `${TRANSCRIPT} A corrected source changes the evidence.` },
+    });
+    assert.equal(replacement.status, 200);
+    assert.notEqual(replacement.json.contentHash, displayedIdentity.contentHash);
+
+    const rated = await bridge.post('/rate', {
+      videoId,
+      insight: 9,
+      comment: 'rated from the original panel',
+      ...displayedIdentity,
+    });
+    assert.equal(rated.status, 200);
+
+    const db = new DatabaseSync(path.join(bridge.dataDir, 'feediq.db'));
+    try {
+      const history = db.prepare('SELECT * FROM ratingHistory WHERE videoId = ?').get(videoId);
+      assert.equal(history.gradeVersion, displayedIdentity.gradeVersion);
+      assert.equal(history.transcriptVersion, displayedIdentity.transcriptVersion);
+      assert.equal(history.contentHash, displayedIdentity.contentHash);
+      assert.equal(history.identityMatched, 0);
+      const latest = db.prepare('SELECT * FROM feedback WHERE videoId = ?').get(videoId);
+      assert.equal(latest.contentHash, replacement.json.contentHash,
+        'the mutable latest-feedback view remains bound to the current grade');
+    } finally { db.close(); }
+  });
+});
+
+test('duration changes invalidate a pace-blind grade and cache-only identity stays current', async () => {
+  await withBridge({ provider: 'claude' }, async (bridge) => {
+    const videoId = 'TESTdurHash';
+    const metadata = { videoId, title: 'Pace evidence', channel: 'Lab Notes' };
+    const withoutDuration = await bridge.post('/grade', {
+      ...metadata, transcript: { text: TRANSCRIPT },
+    });
+    assert.equal(withoutDuration.status, 200);
+
+    const withDuration = await bridge.post('/grade', {
+      ...metadata, durationSec: 600, transcript: { text: TRANSCRIPT },
+    });
+    assert.equal(withDuration.status, 200);
+    assert.equal(withDuration.json.cached, false);
+    assert.notEqual(withDuration.json.contentHash, withoutDuration.json.contentHash);
+    assert.equal(bridge.fake.invocationsOf('grade').length, 2);
+
+    const cached = await bridge.post('/grades', { ids: [videoId] });
+    assert.equal(cached.status, 200);
+    assert.equal(cached.json.grades[videoId].grade.contentHash, withDuration.json.contentHash);
+    assert.equal(cached.json.grades[videoId].grade.cached, true);
+    assert.equal(bridge.fake.invocationsOf('grade').length, 2);
   });
 });
 
@@ -950,6 +1022,31 @@ test('installer waits for authenticated health instead of trusting the token fil
   }
 });
 
+test('installer makes copied bridge files and the launchd log private', () => {
+  const dataDir = mkdtempSync(path.join(tmpdir(), 'feediq-install-modes-'));
+  const appDir = path.join(dataDir, 'app');
+  const launchdLogPath = path.join(dataDir, 'launchd.log');
+  try {
+    installBridgeFiles({ appDir, launchdLogPath });
+    const pending = [appDir];
+    let regularFiles = 0;
+    while (pending.length) {
+      const dir = pending.pop();
+      assert.equal(statSync(dir).mode & 0o777, 0o700, `${dir} is not 0700`);
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const file = path.join(dir, entry.name);
+        if (entry.isDirectory()) pending.push(file);
+        else if (entry.isFile()) {
+          regularFiles += 1;
+          assert.equal(statSync(file).mode & 0o777, 0o600, `${file} is not 0600`);
+        }
+      }
+    }
+    assert.ok(regularFiles > 1, 'the bridge source tree was not copied');
+    assert.equal(statSync(launchdLogPath).mode & 0o777, 0o600);
+  } finally { rmSync(dataDir, { recursive: true, force: true }); }
+});
+
 test('uninstall aborts before deleting files on an unrecognized bootout failure', () => {
   const dataDir = mkdtempSync(path.join(tmpdir(), 'feediq-uninstall-abort-'));
   const appDir = path.join(dataDir, 'app');
@@ -1135,5 +1232,41 @@ test('codex exec passes the read-only sandbox flags and no bypass flag', async (
     for (const banned of BANNED_CLI_FLAGS) {
       assert.equal(argv.includes(banned), false, `banned flag ${banned} was passed`);
     }
+  });
+});
+
+test('claude argv pins the complete tool and configuration sandbox for every task', async () => {
+  await withBridge({ provider: 'claude' }, async (bridge) => {
+    const ids = ['TESTargv001', 'TESTargv002', 'TESTargv003', 'TESTargv004', 'TESTargv005'];
+    for (const videoId of ids) {
+      const graded = await bridge.post('/grade', {
+        videoId, title: `Argv ${videoId}`, transcript: { text: TRANSCRIPT },
+      });
+      assert.equal(graded.status, 200);
+      const rated = await bridge.post('/rate', { videoId, insight: 7 });
+      assert.equal(rated.status, 200);
+    }
+    await waitFor(() => bridge.fake.invocationsOf('refine').length === 1,
+      { label: 'the Claude refine argv' });
+    const checked = await bridge.post('/factcheck', { videoId: ids[0] });
+    assert.equal(checked.status, 200);
+
+    const base = [
+      '-p',
+      '--output-format', 'json',
+      '--model', 'haiku',
+    ];
+    const confinement = [
+      '--disallowedTools', 'Bash,Edit,Glob,Grep,NotebookEdit,Read,Task,WebFetch,Write',
+      '--mcp-config', '{"mcpServers":{}}',
+      '--strict-mcp-config',
+      '--setting-sources', '',
+      '--settings', '{}',
+    ];
+    const expectedWithoutSearch = [...base, '--tools', '', ...confinement];
+    const expectedWithSearch = [...base, '--tools', 'WebSearch', ...confinement];
+    assert.deepEqual(bridge.fake.invocationsOf('grade')[0].argv, expectedWithoutSearch);
+    assert.deepEqual(bridge.fake.invocationsOf('refine')[0].argv, expectedWithoutSearch);
+    assert.deepEqual(bridge.fake.invocationsOf('factcheck')[0].argv, expectedWithSearch);
   });
 });
