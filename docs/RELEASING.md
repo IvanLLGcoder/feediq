@@ -48,7 +48,9 @@ for auditing a specific version, not for the update channel.
 ## Reproducing an artifact
 
 Builds are unminified and deterministic given the same checkout and the same
-Node major version:
+Node major version. Use **Node 24** — the version `release.yml` pins — or the
+archives will hash differently even though their contents are identical: a zip
+stores deflate-compressed data, and zlib's output varies between Node majors.
 
 ```sh
 git checkout v0.2.0
@@ -65,3 +67,13 @@ job packages the tree exactly as tagged, for the same reason.
 The hashes must match `SHA256SUMS.txt` on the release. Firefox add-on review
 requires exactly this property, and it is the only reason to trust a downloaded
 zip over the source you can read.
+
+If you are on a different Node major and only want to check that the archive
+holds what the tag says, compare the extracted trees instead — that is
+version-independent:
+
+```sh
+unzip -q feediq-chrome-0.2.0.zip -d /tmp/released
+node tools/build.mjs --target=chrome --no-zip
+diff -r /tmp/released dist/chrome && echo identical
+```
