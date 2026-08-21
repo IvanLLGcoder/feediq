@@ -251,7 +251,9 @@ the reference `yt-api.js` faithfully, including ALL of:
 7. Firefox fallback (build-flag `FIQ_MAIN_WORLD_FETCH`, off by default): if
    the same-origin fetch 401/403s after the dual retry, the background
    injects a MAIN-world fetch helper via `scripting.executeScript({world:
-   'MAIN'})` (Firefox ≥128; `scripting` permission is pre-declared) and the
+   'MAIN'})` (Firefox ≥128; the `scripting` permission is declared in the
+   Firefox overlay ONLY — the Chrome build compiles this path out and must not
+   ask for a permission it cannot use) and the
    content script retries through it. Isolate the raw `fetch` call in one
    function so the swap is one line.
 
@@ -498,7 +500,7 @@ overlay and must emit exactly these paths under `dist/<target>/`):
 // base
 { "manifest_version": 3, "name": "FeedIQ", "version": "0.1.0",
   "description": "Grades every YouTube video before you click.",
-  "permissions": ["storage", "clipboardWrite", "scripting"],
+  "permissions": ["storage", "clipboardWrite"],   // + "scripting" in the Firefox overlay only
   "host_permissions": ["*://www.youtube.com/*"],
   "icons": {"16":"icons/16.png","32":"icons/32.png","48":"icons/48.png","128":"icons/128.png"},
   "action": {"default_popup": "popup/popup.html", "default_icon": {"16":"icons/16.png","32":"icons/32.png"}},

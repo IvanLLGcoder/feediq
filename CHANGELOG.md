@@ -62,8 +62,10 @@ what **leaves your machine**, changes the **bridge API**, requires a
 
 ### Permissions
 
-No new browser permission, no new host pattern, and nothing new leaves your
-machine. The Safari userscript grants `GM.xmlHttpRequest` (the only way to reach
+**Chrome now asks for one permission fewer.** `scripting` moved to the Firefox
+build, which is the only one that can use it — the Chrome build compiles that
+code path out entirely. No new permission, no new host pattern, and nothing new
+leaves your machine. The Safari userscript grants `GM.xmlHttpRequest` (the only way to reach
 loopback from an HTTPS page), `GM.getValue`/`GM.setValue` and `GM.addStyle`.
 
 ## 0.1.0

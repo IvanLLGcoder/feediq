@@ -925,6 +925,9 @@ html[data-fiq-hide-shorts] .fiq-hidden {
   function hasUserScores(userScores) {
     return !!userScores && AXES.some((ax) => userScores[ax.key] != null);
   }
+  function hasCompleteUserScores(userScores) {
+    return !!userScores && AXES.every((ax) => userScores[ax.key] != null);
+  }
   function overlayComposite(grade, userScores) {
     if (!grade) return null;
     const us = userScores || {};
@@ -970,11 +973,12 @@ html[data-fiq-hide-shorts] .fiq-hidden {
       case "done": {
         const grade = rec.grade;
         const user = hasUserScores(rec.userScores);
+        const fullyRated = hasCompleteUserScores(rec.userScores);
         const iq = user ? overlayComposite(grade, rec.userScores) : modelComposite(grade);
         if (iq == null) return { ...base, state: "error", text: "!" };
         const band = bandFor(iq, prefs2);
         if (band === "low") {
-          if (user || gradeConfidence(grade) >= CONFIDENCE_FLOOR) {
+          if (fullyRated || gradeConfidence(grade) >= CONFIDENCE_FLOOR) {
             return { ...base, state: "low", text: "\u2717", user };
           }
           return { ...base, state: "unsure", text: String(Math.round(iq)), user };
@@ -1057,15 +1061,59 @@ html[data-fiq-hide-shorts] .fiq-hidden {
       }
       paintChip(chip, rec, prefs2);
     }
+    if (set.size === 0) chipsById2.delete(id);
   }
   function detachChip(tile, chip, id, chipsById2) {
     const set = id ? chipsById2.get(id) : null;
-    if (set) set.delete(chip);
+    if (set) {
+      set.delete(chip);
+      if (set.size === 0) chipsById2.delete(id);
+    }
     const wrap = chip.closest(".fiq-wrap") || chip;
     const host = wrap.parentElement;
     wrap.remove();
     releaseHostPosition(host);
     if (tile) delete tile.dataset.fiqSeen;
+  }
+
+  // extension/src/content/retention.js
+  var MAX_INACTIVE_VIDEO_RECORDS = 300;
+  var IN_FLIGHT_STATES = /* @__PURE__ */ new Set(["probing", "queued", "fetching", "grading"]);
+  function sweepDisconnectedChips(chipsById2) {
+    let removed = 0;
+    for (const [id, set] of chipsById2) {
+      for (const chip of [...set]) {
+        if (chip && chip.isConnected) continue;
+        set.delete(chip);
+        removed += 1;
+      }
+      if (set.size === 0) chipsById2.delete(id);
+    }
+    return removed;
+  }
+  function inFlight(rec) {
+    return IN_FLIGHT_STATES.has(rec && rec.status) || !!(rec && (rec.probePending || rec.probeTimer || rec.gradeTimer || rec.gradeRequest));
+  }
+  function evictInactiveRecords(videos2, {
+    chipsById: chipsById2,
+    watchId,
+    maxInactive = MAX_INACTIVE_VIDEO_RECORDS
+  } = {}) {
+    const candidates = [];
+    for (const [id, rec] of videos2) {
+      if (inFlight(rec) || hasLiveConsumer(id, { chipsById: chipsById2, watchId })) continue;
+      candidates.push([id, Number(rec && rec.lastTouched) || 0]);
+    }
+    candidates.sort((a, b) => a[1] - b[1]);
+    const excess = Math.max(0, candidates.length - Math.max(0, maxInactive));
+    const evicted = [];
+    for (let i = 0; i < excess; i += 1) {
+      const id = candidates[i][0];
+      videos2.delete(id);
+      chipsById2?.delete(id);
+      evicted.push(id);
+    }
+    return evicted;
   }
 
   // extension/src/content/scanner.js
@@ -1266,11 +1314,23 @@ html[data-fiq-hide-shorts] .fiq-hidden {
 
   // extension/src/content/rating.js
   var COMMENT_MAX = 2e3;
-  function submitRating(videoId, patch, comment) {
+  function ratingBody(videoId, patch, comment, grade) {
     const body = { videoId, ...patch };
+    if (grade && grade.gradeVersion != null && grade.transcriptVersion != null && typeof grade.contentHash === "string" && grade.contentHash) {
+      body.gradeVersion = grade.gradeVersion;
+      body.transcriptVersion = grade.transcriptVersion;
+      body.contentHash = grade.contentHash;
+    }
     const text = (comment || "").trim();
     if (text) body.comment = text.slice(0, COMMENT_MAX);
-    return bridgePost(ROUTES.RATE, body, { timeoutMs: TIMEOUTS.rate });
+    return body;
+  }
+  function submitRating(videoId, patch, comment, grade) {
+    return bridgePost(
+      ROUTES.RATE,
+      ratingBody(videoId, patch, comment, grade),
+      { timeoutMs: TIMEOUTS.rate }
+    );
   }
   function buildRatingRows(initial, onPick) {
     const wrap = document.createElement("div");
@@ -1784,6 +1844,7 @@ ${transcript}` : head;
     }
     function renderRating(rec) {
       const id = st.id;
+      const displayedGrade = rec.grade;
       st.rateEl.textContent = "";
       const note = document.createElement("span");
       const showSaved = () => {
@@ -1804,7 +1865,7 @@ ${transcript}` : head;
           const us = (deps.getRecord(id) || {}).userScores || {};
           const axis = AXES.map((ax) => ax.key).find((key) => us[key] != null);
           if (!axis) return;
-          submitRating(id, { [axis]: us[axis] }, text).then(
+          submitRating(id, { [axis]: us[axis] }, text, displayedGrade).then(
             () => {
               if (st && st.id === id) showSaved();
             },
@@ -1819,7 +1880,7 @@ ${transcript}` : head;
       const rows = buildRatingRows(rec.userScores, (axis, n) => {
         note.className = "";
         note.textContent = "";
-        submitRating(id, { [axis]: n }, comment.value()).then(
+        submitRating(id, { [axis]: n }, comment.value(), displayedGrade).then(
           (res) => {
             if (!st || st.id !== id) return;
             const next = res && res.userScores || { ...(deps.getRecord(id) || {}).userScores || {}, [axis]: n };
@@ -2190,6 +2251,7 @@ ${transcript}` : head;
   }
   var prefs = { ...DEFAULT_PREFS };
   var videos = /* @__PURE__ */ new Map();
+  var recordClock = 0;
   var chipsById = /* @__PURE__ */ new Map();
   var autoLeft = DEFAULT_PREFS.autoGradeCount;
   var pageGeneration = 0;
@@ -2248,6 +2310,7 @@ ${transcript}` : head;
         if (info[key] != null) rec.info[key] = info[key];
       }
     }
+    rec.lastTouched = ++recordClock;
     return rec;
   }
   function liveConsumer(id) {
@@ -2659,12 +2722,13 @@ ${transcript}` : head;
   function openChipRating(chip, id) {
     const rec = videos.get(id);
     if (!rec || !rec.grade) return;
+    const displayedGrade = rec.grade;
     openRatePopover(chip, {
-      title: rec.grade.title || rec.info.title || id,
-      subtitle: scoresLine(rec.grade, rec.userScores),
+      title: displayedGrade.title || rec.info.title || id,
+      subtitle: scoresLine(displayedGrade, rec.userScores),
       userScores: rec.userScores,
       isStale: () => liveChipId(chip) !== id,
-      onPick: (axis, n) => submitRating(id, { [axis]: n }).then((res) => {
+      onPick: (axis, n) => submitRating(id, { [axis]: n }, void 0, displayedGrade).then((res) => {
         const next = res && res.userScores || { ...rec.userScores || {}, [axis]: n };
         rec.userScores = next;
         paint(id);
@@ -2764,6 +2828,11 @@ ${transcript}` : head;
     hideTip();
     removeAllChips(chipsById);
     offlineCircuit.reset();
+    evictInactiveRecords(videos, {
+      chipsById,
+      watchId: null,
+      maxInactive: MAX_INACTIVE_VIDEO_RECORDS
+    });
   }
   function suspendBridgeRetries() {
     if (probeTimer) clearTimeout(probeTimer);
@@ -2811,6 +2880,12 @@ ${transcript}` : head;
     if (!prefs.enabled) return;
     scan({ processTile, chipsById, hideShorts: prefs.hideShorts });
     panel.mount();
+    sweepDisconnectedChips(chipsById);
+    evictInactiveRecords(videos, {
+      chipsById,
+      watchId: panel.currentId(),
+      maxInactive: MAX_INACTIVE_VIDEO_RECORDS
+    });
   }
   function onNavigate() {
     lastUrl = location.href;
@@ -2821,6 +2896,12 @@ ${transcript}` : head;
     applyTheme();
     if (prefs.enabled) panel.sync();
     else panel.teardown();
+    sweepDisconnectedChips(chipsById);
+    evictInactiveRecords(videos, {
+      chipsById,
+      watchId: panel.currentId(),
+      maxInactive: MAX_INACTIVE_VIDEO_RECORDS
+    });
     scheduleScan();
   }
   function start() {
@@ -2894,6 +2975,7 @@ ${transcript}` : head;
   var TOKEN_STORAGE_KEY = "feediq:bridge-token:v1";
   var YOUTUBE_STAMP_KEY = "feediq:last-youtube-call:v1";
   var YOUTUBE_LOCK = "feediq:youtube-network:v1";
+  var PREFS_LOCK = "feediq:preferences:v1";
   var YOUTUBE_SPACING_MS = 2e3;
   var surface = {};
   var prefListeners = /* @__PURE__ */ new Set();
@@ -3035,29 +3117,35 @@ ${transcript}` : head;
     });
   }
   async function setPrefs2(patch) {
-    const current = await getPrefs2();
-    const changed = [];
-    const next = { ...current };
-    for (const key of PREF_KEYS) {
-      if (patch && Object.prototype.hasOwnProperty.call(patch, key) && isValidPref(key, patch[key])) {
-        if (next[key] !== patch[key]) changed.push(key);
-        next[key] = patch[key];
+    const locks = globalThis.navigator?.locks;
+    if (!locks || typeof locks.request !== "function") {
+      throw new Error("Web Locks are unavailable; FeedIQ cannot safely update preferences across tabs.");
+    }
+    return locks.request(PREFS_LOCK, async () => {
+      const current = await getPrefs2();
+      const changed = [];
+      const next = { ...current };
+      for (const key of PREF_KEYS) {
+        if (patch && Object.prototype.hasOwnProperty.call(patch, key) && isValidPref(key, patch[key])) {
+          if (next[key] !== patch[key]) changed.push(key);
+          next[key] = patch[key];
+        }
       }
-    }
-    const publicPrefs = {};
-    for (const key of PREF_KEYS) {
-      if (key !== "bridgeToken") publicPrefs[key] = next[key];
-    }
-    if (changed.some((key) => key !== "bridgeToken")) {
-      await gm().setValue(PREFS_STORAGE_KEY, publicPrefs);
-    }
-    if (changed.includes("bridgeToken")) await gm().setValue(TOKEN_STORAGE_KEY, next.bridgeToken);
-    const publicChanged = changed.filter((key) => key !== "bridgeToken");
-    if (publicChanged.length) {
-      notifyPrefListeners(publicChanged);
-      getPrefChannel()?.postMessage(publicChanged);
-    }
-    return getPrefs2();
+      const publicPrefs = {};
+      for (const key of PREF_KEYS) {
+        if (key !== "bridgeToken") publicPrefs[key] = next[key];
+      }
+      if (changed.some((key) => key !== "bridgeToken")) {
+        await gm().setValue(PREFS_STORAGE_KEY, publicPrefs);
+      }
+      if (changed.includes("bridgeToken")) await gm().setValue(TOKEN_STORAGE_KEY, next.bridgeToken);
+      const publicChanged = changed.filter((key) => key !== "bridgeToken");
+      if (publicChanged.length) {
+        notifyPrefListeners(publicChanged);
+        getPrefChannel()?.postMessage(publicChanged);
+      }
+      return getPrefs2();
+    });
   }
   function onPrefsChanged2(cb) {
     prefListeners.add(cb);
@@ -3065,7 +3153,7 @@ ${transcript}` : head;
     return () => prefListeners.delete(cb);
   }
   var sleep3 = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  async function youtubeRequest2(url, init) {
+  async function youtubeRequest2(url, init, { timeoutMs = TIMEOUTS.transcript } = {}) {
     const nav = globalThis.navigator;
     if (!nav?.locks || typeof nav.locks.request !== "function") {
       const error = new Error("Web Locks are unavailable; automatic grading is paused to protect YouTube.");
@@ -3075,16 +3163,43 @@ ${transcript}` : head;
       }
       throw error;
     }
+    const ms = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(Number(timeoutMs), TIMEOUTS.transcript) : TIMEOUTS.transcript;
     let responsePromise = null;
-    await nav.locks.request(YOUTUBE_LOCK, async () => {
-      const previous = Number(await gm().getValue(YOUTUBE_STAMP_KEY, 0)) || 0;
-      const wait = previous + YOUTUBE_SPACING_MS - Date.now();
-      if (wait > 0) await sleep3(wait);
-      await gm().setValue(YOUTUBE_STAMP_KEY, Date.now());
-      responsePromise = fetch(url, { ...init, credentials: "include" });
-    });
-    const response = await responsePromise;
-    return { ok: response.ok, status: response.status, text: await response.text() };
+    const controller = new AbortController();
+    let timedOut = false;
+    let timer = null;
+    try {
+      await nav.locks.request(YOUTUBE_LOCK, async () => {
+        let previous = Number(await gm().getValue(YOUTUBE_STAMP_KEY, 0));
+        const now = Date.now();
+        if (!Number.isFinite(previous) || previous < 0 || previous > now) previous = 0;
+        const wait = previous + YOUTUBE_SPACING_MS - now;
+        if (wait > 0) await sleep3(wait);
+        await gm().setValue(YOUTUBE_STAMP_KEY, Date.now());
+        timer = setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, ms);
+        responsePromise = fetch(url, { ...init, signal: controller.signal, credentials: "include" });
+      });
+      const response = await responsePromise;
+      return { ok: response.ok, status: response.status, text: await response.text() };
+    } catch (error) {
+      if (timedOut) throw youtubeTimeoutError(ms);
+      throw error;
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+  }
+  function youtubeTimeoutError(timeoutMs) {
+    const error = (
+      /** @type {Error & {code:string, timeoutMs:number}} */
+      new Error(`YouTube request timed out after ${timeoutMs}ms`)
+    );
+    error.name = "YouTubeRequestTimeout";
+    error.code = ERR.TIMEOUT;
+    error.timeoutMs = timeoutMs;
+    return error;
   }
   function openSettings2() {
     return surface.openSettings?.();
@@ -3724,14 +3839,14 @@ ${transcript}` : head;
         view.renderPermissions([]);
         return;
       }
-      const missing2 = [];
+      const missing = [];
       for (const entry of permissions.entries) {
         try {
-          if (!await permissions.contains(entry.origin)) missing2.push(entry);
+          if (!await permissions.contains(entry.origin)) missing.push(entry);
         } catch {
         }
       }
-      view.renderPermissions(missing2);
+      view.renderPermissions(missing);
     };
     view.on("port", async () => {
       const bridgePort = Math.round(clampNumber(
@@ -3810,6 +3925,58 @@ ${transcript}` : head;
     };
   }
 
+  // extension/src/userscript/modal.js
+  var FOCUSABLE_SELECTOR = 'button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])';
+  function modalFocusables(dialog) {
+    return [...dialog.querySelectorAll(FOCUSABLE_SELECTOR)].filter((el) => !el.disabled && !el.hidden && el.getAttribute?.("aria-hidden") !== "true");
+  }
+  function trapModalTab(event, dialog, activeElement) {
+    if (!event || event.key !== "Tab") return false;
+    const focusable = modalFocusables(dialog);
+    if (!focusable.length) {
+      event.preventDefault();
+      dialog.focus?.();
+      return true;
+    }
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (event.shiftKey && (activeElement === first || !dialog.contains(activeElement))) {
+      event.preventDefault();
+      last.focus();
+      return true;
+    }
+    if (!event.shiftKey && (activeElement === last || !dialog.contains(activeElement))) {
+      event.preventDefault();
+      first.focus();
+      return true;
+    }
+    return false;
+  }
+  function restoreModalFocus(opener, fallback) {
+    const target = opener && opener.isConnected && typeof opener.focus === "function" ? opener : fallback;
+    target?.focus?.();
+    return target || null;
+  }
+
+  // extension/src/userscript/startup.js
+  async function runUserscriptStartup(steps) {
+    if (steps.missing.length) {
+      steps.fail(`FeedIQ cannot start: this userscript manager is missing ${steps.missing.join(", ")}.`);
+      return false;
+    }
+    try {
+      steps.installRuntime();
+      await steps.installStyle();
+      steps.mount();
+      steps.startContent();
+      return true;
+    } catch (error) {
+      const detail = String(error && error.message || error || "unknown startup error");
+      steps.fail(`FeedIQ cannot start: ${detail}`);
+      return false;
+    }
+  }
+
   // extension/src/userscript/main.js
   function showStartupFailure(message) {
     const notice = document.createElement("div");
@@ -3848,6 +4015,7 @@ ${transcript}` : head;
     const dialog = document.createElement("section");
     dialog.className = "fiq-userscript-dialog";
     dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("tabindex", "-1");
     dialog.setAttribute("aria-modal", "true");
     dialog.setAttribute("aria-labelledby", "fiq-userscript-dialog-title");
     const head = document.createElement("header");
@@ -3869,7 +4037,9 @@ ${transcript}` : head;
     dialog.append(head, body);
     overlay.appendChild(dialog);
     host.append(gear, overlay);
+    let opener = null;
     const open = () => {
+      if (overlay.hidden) opener = document.activeElement;
       overlay.hidden = false;
       gear.setAttribute("aria-expanded", "true");
       view.focusFirst();
@@ -3878,7 +4048,8 @@ ${transcript}` : head;
       if (overlay.hidden) return;
       overlay.hidden = true;
       gear.setAttribute("aria-expanded", "false");
-      gear.focus();
+      restoreModalFocus(opener, gear);
+      opener = null;
     };
     gear.addEventListener("click", open);
     close.addEventListener("click", shut);
@@ -3886,10 +4057,13 @@ ${transcript}` : head;
       if (event.target === overlay) shut();
     });
     document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && !overlay.hidden) {
+      if (overlay.hidden) return;
+      if (event.key === "Escape") {
         event.preventDefault();
         shut();
+        return;
       }
+      trapModalTab(event, dialog, document.activeElement);
     });
     const remount = () => {
       if (!host.isConnected && document.body) document.body.appendChild(host);
@@ -3908,14 +4082,13 @@ ${transcript}` : head;
       userscriptRuntime.reportClientError(error, "Settings");
     });
   }
-  var missing = missingUserscriptApis();
-  if (missing.length) {
-    showStartupFailure(`FeedIQ cannot start: this userscript manager is missing ${missing.join(", ")}.`);
-  } else {
-    installClientRuntime(userscriptRuntime);
-    addUserscriptStyle(`${content_styles_default}
-${settings_default}`);
-    mountUserscriptSurface();
-    startContent();
-  }
+  runUserscriptStartup({
+    missing: missingUserscriptApis(),
+    installRuntime: () => installClientRuntime(userscriptRuntime),
+    installStyle: () => addUserscriptStyle(`${content_styles_default}
+${settings_default}`),
+    mount: mountUserscriptSurface,
+    startContent,
+    fail: showStartupFailure
+  });
 })();

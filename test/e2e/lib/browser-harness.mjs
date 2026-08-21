@@ -4,6 +4,9 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+/** The origin the shipped manifest matches; the fixture is served as it. */
+export const YOUTUBE_ORIGIN = 'https://www.youtube.com';
+
 export async function loadPlaywright() {
   let loaded;
   try {
@@ -150,8 +153,23 @@ export async function createExtensionContext({ chromium, bridge, fixture, extens
     fixture.loopbackOrigin,
     `http://127.0.0.1:${bridge.port}`,
     `chrome-extension://${extensionId}`,
+    YOUTUBE_ORIGIN,
   ]);
   const unexpected = installNetworkGuard(context, allowed);
+
+  // Serve the fixture AS www.youtube.com. The alternative — hosting it on
+  // loopback and registering an extra content script — needs the `scripting`
+  // permission, which the shipped Chrome build deliberately does not request,
+  // and it would test a manifest nobody installs. Registered after the guard so
+  // it wins the match; nothing actually leaves the machine, every request is
+  // answered from the fixture server.
+  await context.route(`${YOUTUBE_ORIGIN}/**`, async (route) => {
+    const url = new URL(route.request().url());
+    const response = await route.fetch({
+      url: `${fixture.loopbackOrigin}${url.pathname}${url.search}`,
+    });
+    await route.fulfill({ response });
+  });
 
   let worker = context.serviceWorkers().find((candidate) => candidate.url().startsWith(
     `chrome-extension://${extensionId}/`,
@@ -174,16 +192,6 @@ export async function createExtensionContext({ chromium, bridge, fixture, extens
       showWatchPanel: true,
       factcheckEnabled: false,
     });
-    try { await chrome.scripting.unregisterContentScripts({ ids: ['feediq-e2e-loopback'] }); }
-    catch { /* a fresh profile has nothing registered */ }
-    await chrome.scripting.registerContentScripts([{
-      id: 'feediq-e2e-loopback',
-      matches: ['http://127.0.0.1/*'],
-      js: ['content/main.js'],
-      css: ['content/styles.css'],
-      runAt: 'document_idle',
-      persistAcrossSessions: false,
-    }]);
   }, { port: bridge.port, token: bridge.token });
 
   return {

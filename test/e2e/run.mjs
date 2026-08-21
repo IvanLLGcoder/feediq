@@ -8,6 +8,7 @@ import { FeedPage } from './pages/feed-page.mjs';
 import { WatchPage } from './pages/watch-page.mjs';
 import { BridgeProcess } from './lib/bridge-process.mjs';
 import {
+  YOUTUBE_ORIGIN,
   createExtensionContext,
   createUserscriptContext,
   loadPlaywright,
@@ -215,7 +216,7 @@ try {
 
   const extensionFeedPage = await resources.extension.newPage('extension feed');
   const extensionFeed = new FeedPage(extensionFeedPage);
-  await extensionFeedPage.goto(`${resources.fixture.loopbackOrigin}/`, { waitUntil: 'domcontentloaded' });
+  await extensionFeedPage.goto(`${YOUTUBE_ORIGIN}/`, { waitUntil: 'domcontentloaded' });
   await check('extension chips every gradeable feed tile and skips Shorts/live tiles', async () => {
     await extensionFeed.waitForGrades(15000);
     assert.equal(await extensionFeed.chips().count(), await extensionFeed.gradeableTiles().count());
@@ -239,7 +240,7 @@ try {
 
   const extensionWatchPage = await resources.extension.newPage('extension watch');
   const extensionWatch = new WatchPage(extensionWatchPage);
-  await extensionWatchPage.goto(`${resources.fixture.loopbackOrigin}/watch?v=E2EVID00001`, {
+  await extensionWatchPage.goto(`${YOUTUBE_ORIGIN}/watch?v=E2EVID00001`, {
     waitUntil: 'domcontentloaded',
   });
   await check('extension watch panel replaces the original description', async () => {
