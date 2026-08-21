@@ -1,73 +1,175 @@
-# FeedIQ
+<h1 align="center">FeedIQ</h1>
 
-**An intelligence layer for your YouTube feed — every video graded before you click.**
+<p align="center">
+  <b>Every YouTube video graded before you click.</b><br>
+  Chrome · Firefox · Safari (userscript) — with a local bridge that never leaves your machine.
+</p>
 
-[![CI](https://img.shields.io/badge/CI-pending-lightgrey)](.github/workflows/ci.yml)
-[![Chrome MV3](https://img.shields.io/badge/Chrome-MV3-lightgrey)](#quick-start)
-[![Firefox MV3](https://img.shields.io/badge/Firefox-128%2B-lightgrey)](#quick-start)
-[![License: MIT](https://img.shields.io/badge/License-MIT-lightgrey)](LICENSE)
+<p align="center">
+  <a href="https://github.com/IvanLLGcoder/feediq/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/IvanLLGcoder/feediq/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/IvanLLGcoder/feediq/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/IvanLLGcoder/feediq?sort=semver"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/github/license/IvanLLGcoder/feediq"></a>
+  <img alt="Node 24+" src="https://img.shields.io/badge/node-%E2%89%A524-informational">
+</p>
 
-<!-- badge URLs are placeholders until the repo has a public CI run -->
+<p align="center">
+  <img src="docs/img/feed.png" alt="A YouTube home feed with a FeedIQ score chip on each thumbnail" width="860">
+</p>
 
-FeedIQ reads the transcript of the videos on your YouTube home page and grades
-them with a model you choose, before you spend twenty minutes finding out the
-video had nothing in it. Each tile gets a score chip, hovering shows a two-line
-summary, and anything below your bar is marked as such. On a watch page you can
-rate the video yourself on the same four axes — those ratings are what teach
-FeedIQ where your bar actually is — and run a fact-check on demand.
+FeedIQ reads the transcript of the videos on your YouTube pages and grades them
+with a model **you** choose, before you spend twenty minutes finding out the
+video had nothing in it. Each tile gets a score chip; hovering shows the four
+axes and a two-line summary; on a watch page you can rate the video yourself,
+and those ratings are what teach FeedIQ where your bar actually is.
 
-It is a personal tool, not a recommendation engine: it judges the content in
+It is a personal tool, not a recommendation engine. It judges the content in
 front of you and never tries to guess what you should want next.
 
-<!-- screenshot: graded home feed with score chips -->
-<!-- ![Graded feed](docs/img/feed.png) -->
+> [!IMPORTANT]
+> **FeedIQ needs a local bridge running on your own machine.** The browser part
+> is just the interface. The bridge holds the database, the prompts and your
+> provider credentials — which is exactly why no API key ever enters your
+> browser. It listens on `127.0.0.1` only. Setup is two commands, below.
 
-<!-- screenshot: hover tooltip with the four axes + TLDR -->
-<!-- ![Tooltip](docs/img/tooltip.png) -->
+---
 
-<!-- screenshot: watch panel with rating rows and a fact-check result -->
-<!-- ![Watch panel](docs/img/watch-panel.png) -->
+## Quick start
 
-## Features
+**1. Start the bridge** (Node ≥ 24 — the bridge uses the built-in `node:sqlite`
+and has no npm runtime dependencies):
 
-- **Four grading axes → one IQ score.** *Insight* (does it stimulate thinking),
-  *Depth* (substance per minute), *Craft* (did the creator do real work) and
-  *Novelty* (how much is genuinely new to you), each 1–10, higher is better.
-  Their average is the IQ chip on the tile: red below your threshold, amber in
-  between, green above your "good" line.
-- **TLDR tooltips.** Hover a chip for the four axes, a short glance at what the
-  video visually is, and a 2–3 sentence summary — in the video's own language.
-- **Watch-panel ratings that teach it your bar.** Rate a video on the same four
-  axes, add a comment if you want; every five ratings FeedIQ refines a local
-  profile that is injected into later grading prompts.
-- **On-demand fact-checks.** A trust score plus per-claim issue pills (false,
-  misleading, questionable, unverified) backed by live web search. Requires a
-  CLI provider.
-- **Shorts and live hiding.** One toggle; all hiding CSS is scoped so nothing
-  else on the page is touched.
-- **Bring your own model.** Codex CLI or Claude Code CLI on the subscription you
-  already pay for, or the Anthropic API, Fireworks, or any OpenAI-compatible
-  endpoint including routers.
-- **Discuss with Claude.** One click copies the transcript plus a title/channel
-  header to your clipboard and opens claude.ai — nothing else is copied.
+```sh
+git clone https://github.com/IvanLLGcoder/feediq
+cd feediq
+npm ci
+npm run bridge
+```
 
-## Architecture
+It prints a **pairing token** on first start. Keep it; the client needs it once.
+
+To have it start with your machine instead: `npm run bridge:install`
+(macOS LaunchAgent; `npm run bridge:uninstall` reverses it).
+
+**2. Install a client.**
+
+<details open>
+<summary><b>Safari</b> — userscript</summary>
+
+Install a userscript manager ([Userscripts for
+Safari](https://github.com/quoid/userscripts) is the one this is tested
+against), then open
+[`feediq.user.js`](https://github.com/IvanLLGcoder/feediq/releases/latest/download/feediq.user.js)
+and let the manager take it. Reload any open YouTube tab — a userscript only
+attaches on a fresh page load.
+
+Build it yourself instead: `node tools/build.mjs --target=userscript` →
+`dist/userscript/feediq.user.js`.
+</details>
+
+<details>
+<summary><b>Chrome / Chromium / Edge</b> — unpacked extension</summary>
+
+Download `feediq-chrome-<version>.zip` from
+[Releases](https://github.com/IvanLLGcoder/feediq/releases/latest) and unzip it,
+or build it: `node tools/build.mjs --target=chrome`.
+
+Then `chrome://extensions` → enable **Developer mode** → **Load unpacked** →
+select `dist/chrome`.
+
+Not on the Chrome Web Store: a store listing cannot ship the local bridge, and
+half a product is worse than a clear README.
+</details>
+
+<details>
+<summary><b>Firefox</b> — temporary add-on</summary>
+
+Download `feediq-firefox-<version>.zip` or build it:
+`node tools/build.mjs --target=firefox`.
+
+Then `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on** →
+select `dist/firefox/manifest.json`. Firefox asks for loopback access from the
+options page, not at install time, so you can decline it and still read the
+code.
+</details>
+
+**3. Pair it.** Open FeedIQ's settings — the gear button on YouTube for the
+userscript, the toolbar icon for the extension — paste the pairing token, and
+pick a provider.
+
+**4. Pick a model.** A CLI you are already signed into is the cheapest start:
+Codex CLI or Claude Code CLI, billed to a subscription you already pay for. Or
+give it an Anthropic, Fireworks or any OpenAI-compatible endpoint and key. See
+[docs/PROVIDERS.md](docs/PROVIDERS.md).
+
+---
+
+## What it does
+
+**Four axes, one number.** *Insight* — does it make you think. *Depth* —
+substance per minute. *Craft* — did the creator do real work. *Novelty* — how
+much of it is actually new **to you**. Each 1–10, higher is better; their mean
+is the IQ chip on the tile: red below your threshold, amber between, green above
+your good line.
+
+<p align="center">
+  <img src="docs/img/tooltip.png" alt="Hover tooltip showing the four axes, a glance at what the video looks like, and a short summary" width="620">
+</p>
+
+**A watch panel that replaces the description.** Scores, the summary, and the
+original description one click away.
+
+**Ratings that teach it your bar.** Rate a video on the same four axes, add a
+comment when the number does not capture it. Every five ratings, FeedIQ rewrites
+a local profile that later grading prompts read. A fresh install grades like a
+stranger; twenty honest ratings later it grades much more like you.
+
+<p align="center">
+  <img src="docs/img/watch-panel.png" alt="The watch page panel with score line, summary, rating rows and a fact-check result" width="720">
+</p>
+
+**On-demand fact-checks.** A trust score and per-claim pills — false,
+misleading, questionable, unverified — backed by live web search. Requires a CLI
+provider, because that is what can search.
+
+**Shorts and live hiding**, one toggle, scoped so nothing else on the page moves.
+
+**Discuss with Claude.** One click copies the transcript plus a title and
+channel header and opens a new chat. Nothing else is copied, and nothing is sent
+for you.
+
+---
+
+## Privacy
+
+FeedIQ has no servers. There is no account, no telemetry, no analytics, and no
+network destination other than the model provider you configured yourself.
+
+| What | Where it goes |
+|---|---|
+| Video ids, titles, channels, transcripts | Your machine — SQLite in your user data directory |
+| Your ratings and the profile they build | Your machine, same database and a plain `profile.md` you can read |
+| The grading prompt: a sampled transcript, title, channel, your profile | **Your chosen provider**, and nowhere else |
+| Provider API keys | `llm-keys.json` beside the database, mode 0600 — never the browser, never the database, never a log |
+| Anything at all | Never to the author of this project |
+
+Full detail — including exactly what a prompt contains and what is retained —
+in [docs/PRIVACY.md](docs/PRIVACY.md). Every permission is mapped to the one
+feature that needs it in [docs/PERMISSIONS.md](docs/PERMISSIONS.md).
+
+---
+
+## How it works
 
 ```
   youtube.com tab                                            your machine
  ┌──────────────────────────────────┐
- │ content script                   │      transcript, one POST per video,
+ │ client                           │      transcript, one POST per video,
  │  scan tiles · chips · tooltips   │───┐  globally serialized ≥ 2 s apart
  │  watch panel · ratings           │   └─────> youtube.com /youtubei/get_panel
  └───────────────┬──────────────────┘
-                 │  runtime port  {id, route, method, body}
-                 ▼
- ┌──────────────────────────────────┐
- │ background  (SW / event page)    │
- │  closed route enum · pairing     │
- │  token · YouTube slot lock       │
- └───────────────┬──────────────────┘
-                 │  HTTP  127.0.0.1:8490   X-FeedIQ-Token
+                 │  one transport per client, one protocol
+                 │  extension: runtime port → background
+                 │  userscript: GM.xmlHttpRequest
                  ▼
  ┌──────────────────────────────────┐         ┌────────────────────────┐
  │ local bridge  (Node, zero deps)  │         │ chosen provider        │
@@ -76,115 +178,38 @@ front of you and never tries to guess what you should want next.
  │  prompt builder · sanitizer      │<────────│  Anthropic API         │
  │  rate limit · concurrency        │   JSON  │  Fireworks             │
  └──────────────────────────────────┘         │  OpenAI-compatible     │
-                                              └────────────────────────┘
+   127.0.0.1:8490, pairing token              └────────────────────────┘
 ```
 
-Content scripts never talk to the bridge directly; every call goes through the
-background over a long-lived port with a closed route enum. Details in
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Three clients, one backend. The only thing that differs between Chrome, Firefox
+and the Safari userscript is the transport — the bridge is never told which one
+it is talking to. Details in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); the
+pinned contract is [docs/SPEC.md](docs/SPEC.md).
 
-## Quick start
+---
 
-You need Node ≥ 24 (the bridge uses the built-in `node:sqlite`) and at least one
-provider — a Codex or Claude Code CLI you are already signed into is the
-cheapest starting point.
+## Something is wrong
 
-**1. Build the extension**
+Start here: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md). The two commands
+at the top of it explain most first-run problems.
 
-```sh
-npm ci
-npm run build            # writes dist/chrome/ and dist/firefox/ (+ zips)
-```
-
-**2. Start the bridge**
-
-```sh
-npm run bridge           # 127.0.0.1:8490, data in ./data
-```
-
-On first run it prints a pairing token to the terminal — copy it. It is printed
-only to an interactive terminal, never into a log; if you piped the output, read
-it from `pairing-token` in the data directory instead. For an always-on bridge on
-macOS, `node bridge/install/install.mjs` copies the bridge into the app data
-directory and registers a LaunchAgent (`--dry-run` shows what it would do);
-Linux gets printed systemd-user instructions. `node bridge/install/uninstall.mjs`
-reverses it and keeps your data unless you pass `--purge`.
-
-**3. Load the extension**
-
-- **Chrome** — `chrome://extensions` → enable Developer mode → *Load unpacked* →
-  select `dist/chrome/`.
-- **Firefox** — `about:debugging#/runtime/this-firefox` → *Load Temporary
-  Add-on…* → select `dist/firefox/manifest.json`. Firefox treats host
-  permissions as optional: open the options page and use **Grant permissions**
-  so the extension may reach `http://127.0.0.1/*`.
-
-**4. Pair and pick a provider**
-
-Open the options page, paste the pairing token, and confirm the health dot turns
-green. Then choose a provider (and a model, or keep the default). API keys are
-entered write-only and stored by the bridge, never by the extension; the UI only
-ever shows a SHA-256 fingerprint of a stored key. Setup per provider is in
-[docs/PROVIDERS.md](docs/PROVIDERS.md).
-
-Then open youtube.com. The first tiles grade automatically; the rest get a ✨
-button.
-
-## Providers
-
-| Provider | How it bills | Default model | Fact-check | Notes |
-|---|---|---|---|---|
-| **Codex CLI** | your existing subscription | `gpt-5.6-luna` | yes | persistent `codex mcp-server` fast path, `codex exec` fallback |
-| **Claude Code CLI** | your existing subscription | `haiku` | yes | headless `claude -p --output-format json` |
-| **Anthropic API** | per token, your key | `claude-opus-5` | no | Messages API |
-| **Fireworks** | per token, your key | `accounts/fireworks/models/deepseek-v4-flash-0731` | no | OpenAI-compatible preset |
-| **OpenAI-compatible** | depends on the endpoint | your choice | no | any `https://` base URL, including routers |
-
-Fact-check needs live web search, which only the two CLI providers can do here;
-the toggle is disabled for the others.
-
-## Privacy
-
-FeedIQ stores everything locally — grades, transcripts, profile and keys never
-leave your machine except through the provider you choose. What leaves depends
-on that choice: CLI providers (Codex, Claude Code) send transcripts through your
-existing subscription; Anthropic / Fireworks / custom endpoints send the
-transcript, your learned profile and recent interest titles to that API;
-fact-check additionally issues live web searches derived from the transcript;
-the Discuss button copies the transcript to your clipboard and opens claude.ai.
-
-The per-provider breakdown, what the log file records, and how ratings feed the
-profile are in [docs/PRIVACY.md](docs/PRIVACY.md).
+Then: [open an issue](https://github.com/IvanLLGcoder/feediq/issues/new/choose),
+or read [SUPPORT.md](SUPPORT.md) for which kind. Security problems go through
+[SECURITY.md](SECURITY.md), never a public issue.
 
 ## Development
 
 ```sh
-npm test                       # node:test, offline and sandboxed
-npm run build:chrome           # dist/chrome/
-npm run build:firefox          # dist/firefox/
-npm run build                  # both + dist/feediq-<target>-<version>.zip
-node bridge/server.js --port 8490 --data-dir ./data
+npm ci
+npm test                              # hermetic: no network, no provider spawned
+npm run bridge                        # local bridge, throwaway data in ./data
+node tools/build.mjs --target=all     # chrome + firefox + userscript
 ```
 
-- The bridge has **zero npm dependencies** and runs on plain Node ≥ 24;
-  `esbuild` is the only devDependency, used to bundle the four extension
-  entry points.
-- `npm test` runs with `FEEDIQ_OFFLINE=1 FEEDIQ_TEST=1`: the provider layer
-  refuses to spawn any binary not named by a `FEEDIQ_*_BIN` variable and refuses
-  outbound requests to anything but `127.0.0.1`. Tests use fake CLIs and a local
-  HTTP stub, never a real model.
-- CI additionally scans for leaked keys, absolute home paths, banned CLI flags
-  and `innerHTML` in extension code.
-- Example placeholders in docs and tests look like `sk-ant-EXAMPLE-NOT-A-KEY`
-  and `fw_EXAMPLE` — never paste a real key into this repo.
-
-## Roadmap
-
-- An X/Twitter sibling using the same bridge and grading axes.
-- Safari support via the Chrome-to-Safari extension converter.
-- An eval harness: a fixed transcript set, graded across providers, to keep
-  rubric changes honest.
+Builds are unminified on purpose — you should be able to read what you are
+running. [CONTRIBUTING.md](CONTRIBUTING.md) has the full loop and the six rules
+that are not negotiable.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+[MIT](LICENSE).

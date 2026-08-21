@@ -1,0 +1,83 @@
+name: Bug report
+description: Something behaves differently than documented.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Two checks before filing — they resolve most reports:
+        `curl -s http://127.0.0.1:8490/health` should answer, and the same call
+        with `-H "X-FeedIQ-Token: <token>"` should report `"paired": true`.
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you expected, and what happened instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open the YouTube home page
+        2. ...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: client
+    attributes:
+      label: Which client
+      options:
+        - Safari userscript
+        - Chrome / Chromium extension
+        - Firefox extension
+        - The bridge alone (no browser involved)
+    validations:
+      required: true
+
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: FeedIQ version, browser and version, `node -v`, OS.
+      placeholder: "FeedIQ 0.2.0 · Safari 26.1 · node v24.4.0 · macOS 15.5"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: provider
+    attributes:
+      label: Provider
+      options: ["Codex CLI", "Claude Code CLI", "Anthropic API", "Fireworks", "Other OpenAI-compatible"]
+    validations:
+      required: true
+
+  - type: textarea
+    id: health
+    attributes:
+      label: Health output
+      description: Output of `curl -s http://127.0.0.1:8490/health`. It contains no secrets.
+      render: json
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log lines
+      description: |
+        Last lines of `bridge.log` from the data directory, and any browser
+        console errors. The bridge redacts credentials, but read before pasting.
+      render: shell
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: The bridge answers on /health
+          required: true
+        - label: I removed anything private from the logs I pasted
+          required: true

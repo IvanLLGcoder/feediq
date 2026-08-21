@@ -1,0 +1,17 @@
+version: 2
+updates:
+  # The bridge has zero runtime dependencies by design; this covers the build
+  # and test toolchain only.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      dev-dependencies:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

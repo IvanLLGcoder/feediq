@@ -1,0 +1,25 @@
+name: Question
+description: How do I ... ?
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Setup questions are welcome — if the docs were unclear, that is a bug in
+        the docs. Please skim
+        [TROUBLESHOOTING.md](https://github.com/IvanLLGcoder/feediq/blob/main/docs/TROUBLESHOOTING.md)
+        first; it covers the bridge not running, port conflicts, pairing and
+        provider readiness.
+
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question
+    validations:
+      required: true
+
+  - type: input
+    id: setup
+    attributes:
+      label: Your setup
+      placeholder: "Safari userscript · Codex CLI provider · macOS"

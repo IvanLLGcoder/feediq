@@ -1,0 +1,44 @@
+name: Feature request
+description: Suggest a capability or a change in behaviour.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        FeedIQ judges the content in front of you. It is deliberately not a
+        recommender: proposals that make it guess what you should watch next,
+        or that add a hosted backend, an account or telemetry, will be declined.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you unable to do today?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behaviour
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: impact
+    attributes:
+      label: Does this need
+      options:
+        - label: A new browser permission or host pattern
+        - label: A change to the bridge HTTP API
+        - label: Data to leave the machine that does not leave it today
+        - label: A database migration
+
+  - type: dropdown
+    id: clients
+    attributes:
+      label: Which clients would it apply to
+      multiple: true
+      options: ["Safari userscript", "Chrome", "Firefox", "Bridge only"]
+    validations:
+      required: true
