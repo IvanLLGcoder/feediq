@@ -13,7 +13,12 @@
 </p>
 
 <p align="center">
-  <img src="docs/img/feed.png" alt="A YouTube home feed with a FeedIQ score chip on each thumbnail" width="860">
+  <img src="docs/img/hero.png" alt="A YouTube watch page: FeedIQ has replaced the description with a score line, a summary and rating rows, and each recommendation in the sidebar carries a score chip" width="880">
+</p>
+
+<p align="center">
+  <sub>A real run: the watch panel has replaced the description, and every
+  recommendation carries the score FeedIQ gave it from its transcript.</sub>
 </p>
 
 FeedIQ reads the transcript of the videos on your YouTube pages and grades them
@@ -112,7 +117,7 @@ is the IQ chip on the tile: red below your threshold, amber between, green above
 your good line.
 
 <p align="center">
-  <img src="docs/img/tooltip.png" alt="Hover tooltip showing the four axes, a glance at what the video looks like, and a short summary" width="620">
+  <img src="docs/img/chip-tooltip.png" alt="Hovering a score chip shows the four axes, the composite, a glance at what the video visually is, and a two-line summary" width="880">
 </p>
 
 **A watch panel that replaces the description.** Scores, the summary, and the
@@ -124,7 +129,7 @@ a local profile that later grading prompts read. A fresh install grades like a
 stranger; twenty honest ratings later it grades much more like you.
 
 <p align="center">
-  <img src="docs/img/watch-panel.png" alt="The watch page panel with score line, summary, rating rows and a fact-check result" width="720">
+  <img src="docs/img/watch-panel.png" alt="The watch panel: score line, summary, four rating rows, a comment box, Discuss with Claude, Fact-check, and a link back to the original description" width="820">
 </p>
 
 **On-demand fact-checks.** A trust score and per-claim pills — false,
