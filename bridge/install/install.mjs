@@ -177,34 +177,57 @@ function copyBridge(appDir) {
 /**
  * @param {string[]} args
  * @param {{ignoreFailure?: boolean}} [opts]
- * @returns {boolean} true when the command exited 0
+ * @returns {string|null} captured stdout, or null for an ignored failure
  */
 function launchctl(args, opts = {}) {
   try {
-    execFileSync('launchctl', args, { stdio: 'pipe', shell: false });
-    return true;
+    return execFileSync('launchctl', args, { encoding: 'utf8', stdio: 'pipe', shell: false });
   } catch (error) {
-    if (opts.ignoreFailure) return false;
+    if (opts.ignoreFailure) return null;
     throw new Error(`launchctl ${args.join(' ')} failed: ${error.message}`);
   }
 }
 
 /**
- * Waits for the bridge's first run to write the pairing token.
- * @param {string} tokenPath
- * @param {number} [timeoutMs]
- * @returns {string|null}
+ * Does `launchctl print` show a live process rather than merely a loaded job?
+ * @param {unknown} output
+ * @returns {boolean}
  */
-function waitForToken(tokenPath, timeoutMs = 15000) {
+export function isLaunchdJobRunning(output) {
+  return /^\s*state = running\s*$/m.test(String(output ?? ''))
+    && /^\s*pid = \d+\s*$/m.test(String(output ?? ''));
+}
+
+/**
+ * Wait for an authenticated health response. A token file only proves that one
+ * startup reached token creation; it says nothing about port binding or SQLite.
+ * @param {{tokenPath: string, port?: number, timeoutMs?: number,
+ *   fetchImpl?: typeof fetch}} options
+ * @returns {Promise<string|null>}
+ */
+export async function waitForHealth(options) {
+  const {
+    tokenPath, port = 8490, timeoutMs = 15000, fetchImpl = fetch,
+  } = options;
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (existsSync(tokenPath)) {
       const token = readFileSync(tokenPath, 'utf8').trim();
-      if (token) return token;
+      if (token) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), Math.min(1000, deadline - Date.now()));
+        try {
+          const response = await fetchImpl(`http://127.0.0.1:${port}/health`, {
+            headers: { 'X-FeedIQ-Token': token },
+            signal: controller.signal,
+          });
+          const body = response.ok ? await response.json() : null;
+          if (body?.ok === true && body?.paired === true) return token;
+        } catch { /* service may still be starting */ }
+        finally { clearTimeout(timer); }
+      }
     }
-    // Synchronous poll: the installer is a one-shot script and must not exit
-    // before the agent has had a chance to come up.
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+    await new Promise((resolve) => { setTimeout(resolve, 250); });
   }
   return null;
 }
@@ -212,7 +235,7 @@ function waitForToken(tokenPath, timeoutMs = 15000) {
 /**
  * @param {{dryRun: boolean, dataDir: string, custom: boolean}} opts
  */
-function installMacOS(opts) {
+async function installMacOS(opts) {
   const p = plan(opts.dataDir);
   const extraArgs = opts.custom ? ['--data-dir', opts.dataDir] : [];
   const plist = renderPlist({ ...p, workingDir: p.dataDir, extraArgs });
@@ -241,7 +264,14 @@ function installMacOS(opts) {
   const domain = `gui/${userInfo().uid}`;
   launchctl(['bootout', `${domain}/${LABEL}`], { ignoreFailure: true });
   launchctl(['bootstrap', domain, target]);
-  launchctl(['kickstart', '-k', `${domain}/${LABEL}`], { ignoreFailure: true });
+  launchctl(['kickstart', '-k', `${domain}/${LABEL}`]);
+
+  const token = await waitForHealth({ tokenPath: p.tokenPath });
+  if (!token)
+    throw new Error(`bridge did not pass authenticated /health; check ${p.launchdLogPath} and ${p.logPath}`);
+  const job = launchctl(['print', `${domain}/${LABEL}`]);
+  if (!isLaunchdJobRunning(job))
+    throw new Error(`authenticated /health passed but ${LABEL} is not a running launchd job`);
 
   console.log(`installed ${LABEL}`);
   console.log(`  bridge:   ${p.serverJs}`);
@@ -249,20 +279,9 @@ function installMacOS(opts) {
   console.log(`  log:      ${p.logPath}`);
   console.log(`  launchd:  ${p.launchdLogPath}`);
   console.log(`  health:   curl -s http://127.0.0.1:8490/health`);
-
-  const token = waitForToken(p.tokenPath);
-  if (token) {
-    console.log('');
-    console.log('Pairing token (paste into the extension options page):');
-    console.log(`  ${token}`);
-  } else {
-    console.log('');
-    console.log(`The bridge has not written ${p.tokenPath} yet.`);
-    // The token is never printed to a log: those files say why the agent did
-    // not start, and the token itself is read from its own 0600 file.
-    console.log(`Check ${p.launchdLogPath} and ${p.logPath}, then:`);
-    console.log(`  cat ${p.tokenPath}`);
-  }
+  console.log('');
+  console.log('Pairing token (paste into the extension options page):');
+  console.log(`  ${token}`);
 }
 
 /**
@@ -300,7 +319,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     if (Number.isFinite(major) && major < 24) {
       throw new Error(`the bridge needs Node >= 24 (this is ${process.versions.node})`);
     }
-    if (process.platform === 'darwin') installMacOS(opts);
+    if (process.platform === 'darwin') await installMacOS(opts);
     else if (process.platform === 'linux') printLinuxInstructions(opts);
     else throw new Error(`unsupported platform: ${process.platform} (macOS and Linux only)`);
   } catch (error) {

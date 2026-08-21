@@ -20,9 +20,9 @@ import { createClaudeProvider } from './claude.js';
 import { createAnthropicProvider } from './anthropic.js';
 import { createOpenAiCompatProvider } from './openai-compat.js';
 
-/** Wall-clock budget for one grade or refine call. */
-export const GRADE_TIMEOUT_MS = Number(process.env.FEEDIQ_GRADE_TIMEOUT_MS || 180000);
-/** Wall-clock budget for one fact-check (web searches make it much slower). */
+/** Wall-clock cap for one grade or refine provider attempt. */
+export const GRADE_TIMEOUT_MS = Number(process.env.FEEDIQ_GRADE_TIMEOUT_MS || 150000);
+/** Wall-clock cap for one fact-check provider attempt. */
 export const FACTCHECK_TIMEOUT_MS = Number(process.env.FEEDIQ_FACTCHECK_TIMEOUT_MS || 540000);
 /** Reasoning effort used for every task; medium beat low on full transcripts. */
 export const DEFAULT_EFFORT = 'medium';
@@ -253,26 +253,60 @@ export async function postJson(url, headers, body, timeoutMs, label) {
   catch { throw new Error(`${label} returned non-JSON output`); }
 }
 
-const isNoOutputFailure = (error) => error?.timeout === true
-  || /no output|timed out/i.test(String(error?.message || error));
+/** A provider replied successfully, but its model output failed parsing or validation. */
+export class ProviderResponseError extends Error {
+  /** @param {string} message @param {{cause?: unknown}} [options] */
+  constructor(message, options = {}) {
+    super(message, options);
+    this.name = 'ProviderResponseError';
+  }
+}
+
+/**
+ * Remaining wall time one provider attempt may consume. Queueing and earlier
+ * attempts share the same absolute deadline; finalization keeps its own reserve.
+ * @param {number} deadline absolute Date.now()-compatible deadline
+ * @param {{maxMs: number, headroomMs: number, label: string, now?: number}} options
+ * @returns {number}
+ */
+export function remainingAttemptTimeout(deadline, options) {
+  const { maxMs, headroomMs, label, now = Date.now() } = options;
+  const remaining = Math.floor(deadline - now - headroomMs);
+  if (!Number.isFinite(remaining) || remaining <= 0)
+    throw Object.assign(new Error(`${label} request deadline exhausted`), {
+      timeout: true,
+      status: 504,
+    });
+  return Math.min(maxMs, remaining);
+}
 
 /**
  * Strict-JSON discipline: parse the reply, and on a parse failure ask once more
- * with an explicit "output ONLY the JSON object" hint. A timed-out or
- * output-less call is NEVER retried — it already consumed the whole budget and
- * a second full transcript upload would only double it.
+ * with an explicit "output ONLY the JSON object" hint. Provider transport,
+ * HTTP, readiness and configuration failures propagate unchanged: only a
+ * dedicated failure raised after `run()` returned successfully can retry.
  * @template T
  * @param {{run: (strict: boolean) => Promise<string>, parse: (text: string) => T,
  *   label: string, log?: (...a: any[]) => void}} options
  * @returns {Promise<T>}
  */
 export async function strictRetry({ run, parse, label, log = () => {} }) {
+  const parseResponse = (text) => {
+    try { return parse(text); }
+    catch (cause) {
+      throw new ProviderResponseError(
+        `${label} response was not parseable: ${cause?.message || cause}`,
+        { cause },
+      );
+    }
+  };
+  const first = await run(false);
   try {
-    return parse(await run(false));
+    return parseResponse(first);
   } catch (error) {
-    if (isNoOutputFailure(error)) throw error;
+    if (!(error instanceof ProviderResponseError)) throw error;
     log(`${label} strict retry: ${redactSecrets(error.message)}`);
-    return parse(await run(true));
+    return parseResponse(await run(true));
   }
 }
 

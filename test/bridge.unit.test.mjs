@@ -4,6 +4,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 
 import {
   AXES, GRADE_VERSION, TRANSCRIPT_VERSION, buildPrompt, computeIq, dataBlock,
@@ -18,11 +19,22 @@ import {
   MAX_PROMPT_WORDS, TRIM_MARKER, countWords, normalizeWhitespace, trimTranscript,
 } from '../bridge/lib/transcript-trim.js';
 import { rollingWindow, slotLimiter } from '../bridge/lib/limiter.js';
-import { buildFactcheckPrompt, factcheckPayload, parseFactcheck } from '../bridge/lib/factcheck.js';
+import {
+  FACTCHECK_VERSION, buildFactcheckPrompt, factcheckPayload, parseFactcheck,
+} from '../bridge/lib/factcheck.js';
 import {
   REFINE_MAX_LINES, buildRefinePrompt, sanitizeRefineBody,
 } from '../bridge/lib/profile.js';
-import { isOffline, resolveBinary, strictRetry } from '../bridge/lib/providers/index.js';
+import {
+  FACTCHECK_TIMEOUT_MS, GRADE_TIMEOUT_MS, ProviderResponseError, isOffline,
+  remainingAttemptTimeout, resolveBinary, strictRetry,
+} from '../bridge/lib/providers/index.js';
+import {
+  FACTCHECK_REQUEST_BUDGET_MS, GRADE_REQUEST_BUDGET_MS,
+} from '../bridge/server.js';
+import { SCHEMA_VERSION, applyMigrations } from '../bridge/lib/migrations.js';
+import { isLaunchdJobRunning } from '../bridge/install/install.mjs';
+import { bootoutService, isServiceNotFound } from '../bridge/install/uninstall.mjs';
 import { RETIRED_AXIS_NAMES } from './helpers/banned.mjs';
 
 const PROMPT_INPUT = {
@@ -191,6 +203,7 @@ test('factcheckPayload treats a malformed cached row as a miss', () => {
   assert.equal(factcheckPayload({ json: '{"trust":5}' }), null);
   const payload = factcheckPayload({
     videoId: 'TESTcache01',
+    factcheckVersion: FACTCHECK_VERSION,
     json: '{"trust":7,"summary":"ok","issues":[{"label":"l","assessment":"nope","short":"s","detail":"d"}]}',
     model: 'claude:haiku',
     checkedAt: '2026-01-01T00:00:00.000Z',
@@ -198,9 +211,14 @@ test('factcheckPayload treats a malformed cached row as a miss', () => {
   assert.equal(payload.trust, 7);
   assert.equal(payload.issues[0].assessment, 'questionable');
   assert.equal(payload.cached, true);
+  assert.equal(factcheckPayload({
+    videoId: 'TESTcache01',
+    factcheckVersion: FACTCHECK_VERSION - 1,
+    json: '{"trust":7,"summary":"stale","issues":[]}',
+  }), null);
 });
 
-test('strictRetry retries a parse failure once and never retries a timeout', async () => {
+test('strictRetry retries only a dedicated post-response parse failure', async () => {
   let calls = 0;
   const parsedOnRetry = await strictRetry({
     run: async (strict) => { calls += 1; return strict ? '{"ok":true}' : 'prose'; },
@@ -210,16 +228,39 @@ test('strictRetry retries a parse failure once and never retries a timeout', asy
   assert.deepEqual(parsedOnRetry, { ok: true });
   assert.equal(calls, 2);
 
-  let timeoutCalls = 0;
+  const transport = Object.assign(new Error('provider HTTP 401'), { status: 401 });
+  let transportCalls = 0;
   await assert.rejects(() => strictRetry({
     run: async () => {
-      timeoutCalls += 1;
-      throw Object.assign(new Error('unit timed out after 1ms with no output'), { timeout: true });
+      transportCalls += 1;
+      throw transport;
     },
     parse: JSON.parse,
     label: 'unit',
-  }), /timed out/);
-  assert.equal(timeoutCalls, 1, 'a timeout must never be retried');
+  }), (error) => error === transport);
+  assert.equal(transportCalls, 1, 'transport/configuration errors must never be retried');
+
+  await assert.rejects(() => strictRetry({
+    run: async () => 'still prose',
+    parse: JSON.parse,
+    label: 'unit',
+  }), ProviderResponseError);
+});
+
+test('attempt budgets share one deadline and preserve finalization headroom', () => {
+  assert.ok(GRADE_TIMEOUT_MS < GRADE_REQUEST_BUDGET_MS);
+  assert.ok(GRADE_REQUEST_BUDGET_MS < 180000);
+  assert.ok(FACTCHECK_TIMEOUT_MS < FACTCHECK_REQUEST_BUDGET_MS);
+  assert.ok(FACTCHECK_REQUEST_BUDGET_MS < 600000);
+  assert.equal(remainingAttemptTimeout(200000, {
+    maxMs: 150000, headroomMs: 5000, label: 'grade', now: 10000,
+  }), 150000);
+  assert.equal(remainingAttemptTimeout(200000, {
+    maxMs: 150000, headroomMs: 5000, label: 'grade', now: 190000,
+  }), 5000);
+  assert.throws(() => remainingAttemptTimeout(200000, {
+    maxMs: 150000, headroomMs: 5000, label: 'grade', now: 195000,
+  }), (error) => error.timeout === true && error.status === 504);
 });
 
 // ------------------------------------------------------------- freshness ---
@@ -320,6 +361,8 @@ test('safeEqual and fingerprint behave as the pairing/key primitives require', (
 test('only extension origins are allowlisted', () => {
   assert.equal(isAllowedOrigin(PINNED_CHROME_ORIGIN), true);
   assert.equal(isAllowedOrigin('moz-extension://11111111-2222-3333-4444-555555555555'), true);
+  assert.equal(isAllowedOrigin('safari-web-extension://11111111-2222-3333-4444-555555555555'), true);
+  assert.equal(isAllowedOrigin('safari-web-extension://111111112222-3333-4444-555555555555'), false);
   assert.equal(isAllowedOrigin('https://www.youtube.com'), false);
   assert.equal(isAllowedOrigin('chrome-extension://someotherextensionidhere00'), false);
   assert.equal(isAllowedOrigin('null'), false);
@@ -332,33 +375,95 @@ test('only extension origins are allowlisted', () => {
 test('trimTranscript is idempotent, in both the short and the sampled case', () => {
   const short = 'one  two\n\nthree';
   const once = trimTranscript(short);
-  assert.equal(once.text, 'one two three');
-  assert.equal(once.words, 3);
+  assert.equal(once.normalizedText, 'one two three');
+  assert.equal(once.promptText, 'one two three');
+  assert.equal(once.originalWords, 3);
+  assert.equal(once.promptWords, 3);
   assert.equal(once.sampled, false);
-  assert.deepEqual(trimTranscript(once.text), once);
+  assert.deepEqual(trimTranscript(once.normalizedText), once);
 
   const long = Array.from({ length: MAX_PROMPT_WORDS + 5000 }, (_, i) => `w${i}`).join(' ');
   const sampled = trimTranscript(long);
   assert.equal(sampled.sampled, true);
-  assert.equal(sampled.words, MAX_PROMPT_WORDS);
-  assert.ok(sampled.text.includes(TRIM_MARKER));
-  const again = trimTranscript(sampled.text);
-  assert.equal(again.text, sampled.text, 'trim(trim(x)) must equal trim(x)');
-  assert.equal(again.sampled, false);
+  assert.equal(sampled.originalWords, MAX_PROMPT_WORDS + 5000);
+  assert.equal(sampled.promptWords, MAX_PROMPT_WORDS);
+  assert.equal(countWords(sampled.normalizedText), MAX_PROMPT_WORDS + 5000);
+  assert.equal(countWords(sampled.promptText), MAX_PROMPT_WORDS);
+  assert.ok(sampled.promptText.includes(TRIM_MARKER));
+  assert.deepEqual(trimTranscript(sampled.normalizedText), sampled);
+  const promptAgain = trimTranscript(sampled.promptText);
+  assert.equal(promptAgain.promptText, sampled.promptText, 'sampling the sample must be stable');
+  assert.equal(promptAgain.sampled, false);
   // Sampling keeps head AND tail.
-  assert.ok(sampled.text.startsWith('w0 '));
-  assert.ok(sampled.text.endsWith(`w${MAX_PROMPT_WORDS + 4999}`));
+  assert.ok(sampled.promptText.startsWith('w0 '));
+  assert.ok(sampled.promptText.endsWith(`w${MAX_PROMPT_WORDS + 4999}`));
 });
 
 test('trimTranscript never re-deduplicates repeated lines', () => {
   const repeated = 'same line same line same line';
-  assert.equal(trimTranscript(repeated).text, repeated);
+  assert.equal(trimTranscript(repeated).normalizedText, repeated);
+  assert.equal(trimTranscript(repeated).promptText, repeated);
   assert.equal(countWords(normalizeWhitespace('  a  b  ')), 2);
   assert.equal(countWords(''), 0);
 });
 
 test('trimTranscript rejects a transcript over the byte ceiling', () => {
   assert.throws(() => trimTranscript('x'.repeat(64), { maxChars: 32 }), /exceeds 32 characters/);
+});
+
+// -------------------------------------------------------------- migrations ---
+
+test('migrations add factcheckVersion once and advance user_version last', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec(`CREATE TABLE factchecks (
+      videoId TEXT PRIMARY KEY, json TEXT, model TEXT, checkedAt TEXT
+    )`);
+    db.exec('PRAGMA user_version = 1');
+    applyMigrations(db);
+    applyMigrations(db);
+    const columns = db.prepare('PRAGMA table_info(factchecks)').all();
+    assert.equal(columns.filter((row) => row.name === 'factcheckVersion').length, 1);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
+  } finally { db.close(); }
+});
+
+test('a real additive migration failure rolls back and never advances user_version', () => {
+  const calls = [];
+  const db = {
+    exec(sql) {
+      calls.push(sql);
+      if (sql.startsWith('ALTER TABLE factchecks')) throw new Error('disk I/O failure');
+    },
+    prepare() { return { all: () => [] }; },
+  };
+  assert.throws(() => applyMigrations(db), /disk I\/O failure/);
+  assert.equal(calls[0], 'BEGIN IMMEDIATE');
+  assert.equal(calls.at(-1), 'ROLLBACK');
+  assert.equal(calls.some((sql) => sql.startsWith('PRAGMA user_version =')), false);
+  assert.equal(calls.includes('COMMIT'), false);
+});
+
+// --------------------------------------------------------------- installers ---
+
+test('installer and uninstaller classify launchd state narrowly', () => {
+  assert.equal(isLaunchdJobRunning('state = running\npid = 123\n'), true);
+  assert.equal(isLaunchdJobRunning('state = exited\nlast exit code = 1\n'), false);
+
+  const absent = Object.assign(new Error('Command failed'), {
+    stderr: 'Boot-out failed: 3: No such process\n',
+  });
+  assert.equal(isServiceNotFound(absent), true);
+  assert.equal(bootoutService('gui/501/com.feediq.bridge', () => { throw absent; }), false);
+
+  const denied = Object.assign(new Error('Command failed'), {
+    stderr: 'Boot-out failed: 1: Operation not permitted\n',
+  });
+  assert.equal(isServiceNotFound(denied), false);
+  assert.throws(
+    () => bootoutService('gui/501/com.feediq.bridge', () => { throw denied; }),
+    /Operation not permitted/,
+  );
 });
 
 // --------------------------------------------------------------- limiters ---

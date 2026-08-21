@@ -163,14 +163,16 @@ export function stripFences(value) {
 //
 // The Chrome id is pinned by a fixed "key" in manifest.chrome.json, so exactly
 // one chrome-extension:// origin is blessed instead of a wildcard. Firefox
-// mints a per-profile moz-extension:// UUID that cannot be pinned; there the
-// pairing TOKEN, not the origin, is the authenticator. Page origins are never
-// allowlisted: content scripts do not talk to the bridge.
+// mints a per-profile moz-extension:// UUID that cannot be pinned; Safari uses
+// the same UUID-shaped origin rule. For both, the pairing TOKEN, not the origin,
+// is the authenticator. Page origins are never allowlisted.
 
 /** The one Chrome origin the bridge answers by default. */
 export const PINNED_CHROME_ORIGIN = 'chrome-extension://pjlmephfgghcoljkhpjeefpammlojnbh';
 
-const MOZ_EXTENSION_ORIGIN = /^moz-extension:\/\/[0-9a-f-]{36}$/i;
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const MOZ_EXTENSION_ORIGIN = new RegExp(`^moz-extension://${UUID}$`, 'i');
+const SAFARI_EXTENSION_ORIGIN = new RegExp(`^safari-web-extension://${UUID}$`, 'i');
 
 /**
  * May this Origin receive an `Access-Control-Allow-Origin` echo?
@@ -182,6 +184,7 @@ export function isAllowedOrigin(origin, extra = []) {
   if (typeof origin !== 'string' || !origin) return false;
   if (origin === PINNED_CHROME_ORIGIN) return true;
   if (MOZ_EXTENSION_ORIGIN.test(origin)) return true;
+  if (SAFARI_EXTENSION_ORIGIN.test(origin)) return true;
   for (const candidate of extra) if (candidate && origin === candidate) return true;
   return false;
 }

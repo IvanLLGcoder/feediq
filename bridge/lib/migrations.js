@@ -52,20 +52,26 @@ const TABLES = [
      videoId TEXT PRIMARY KEY,
      json TEXT,
      model TEXT,
-     checkedAt TEXT
+     checkedAt TEXT,
+     factcheckVersion INTEGER
    )`,
   'CREATE INDEX IF NOT EXISTS idx_interests_addedAt ON interests (addedAt DESC)',
   'CREATE INDEX IF NOT EXISTS idx_feedback_ratedAt ON feedback (ratedAt)',
 ];
 
-// Additive column migrations appended over time. A statement whose column
-// already exists throws and is ignored - that is the idempotence mechanism.
+// Additive column migrations appended over time. Idempotence comes from schema
+// inspection: a real ALTER failure must abort the transaction, never masquerade
+// as an already-present column.
 const ADDITIVE = [
-  // (none yet: v1 is the initial schema)
+  {
+    table: 'factchecks',
+    column: 'factcheckVersion',
+    sql: 'ALTER TABLE factchecks ADD COLUMN factcheckVersion INTEGER',
+  },
 ];
 
 /** Bumped whenever TABLES/ADDITIVE change; informational only. */
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 /**
  * Create the schema and apply every additive migration.
@@ -73,9 +79,19 @@ export const SCHEMA_VERSION = 1;
  * @returns {void}
  */
 export function applyMigrations(db) {
-  for (const sql of TABLES) db.exec(sql);
-  for (const sql of ADDITIVE) {
-    try { db.exec(sql); } catch { /* column already present */ }
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const sql of TABLES) db.exec(sql);
+    for (const migration of ADDITIVE) {
+      const columns = db.prepare(`PRAGMA table_info(${migration.table})`).all();
+      if (!columns.some((row) => row.name === migration.column)) db.exec(migration.sql);
+    }
+    // user_version is the commit marker: never advance it before every DDL
+    // statement has succeeded inside the same transaction.
+    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+    db.exec('COMMIT');
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch { /* preserve the migration failure */ }
+    throw error;
   }
-  db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
 }

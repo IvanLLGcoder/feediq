@@ -4,10 +4,14 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import {
+  existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync,
+  writeFileSync,
+} from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 import {
   TRANSCRIPT, createBridge, createFakeOpenAiServer, request, waitFor,
@@ -15,9 +19,15 @@ import {
 import { SENTINELS } from './fixtures/cli-core.mjs';
 import { BANNED_CLI_FLAGS } from './helpers/banned.mjs';
 import { createKeyStore } from '../bridge/lib/keys.js';
+import { createSettings } from '../bridge/lib/settings.js';
 import { PINNED_CHROME_ORIGIN } from '../bridge/lib/security.js';
+import { FACTCHECK_VERSION } from '../bridge/lib/factcheck.js';
+import { MAX_PROMPT_WORDS, TRIM_MARKER } from '../bridge/lib/transcript-trim.js';
+import { waitForHealth } from '../bridge/install/install.mjs';
+import { uninstallMacOS } from '../bridge/install/uninstall.mjs';
 
 const MOZ_ORIGIN = 'moz-extension://11111111-2222-3333-4444-555555555555';
+const SAFARI_ORIGIN = 'safari-web-extension://11111111-2222-3333-4444-555555555555';
 
 /** Run `fn` with a fresh bridge, always closing it. */
 const withBridge = async (options, fn) => {
@@ -68,6 +78,29 @@ test('grade happy path: iq math, persistence, cache hit and stored-transcript re
     assert.equal(missing.status, 404);
   });
 });
+
+test('long transcript prompts are sampled but measured and stored with the original word count',
+  async () => {
+    await withBridge({ provider: 'claude' }, async (bridge) => {
+      const total = MAX_PROMPT_WORDS + 37;
+      const transcript = Array.from({ length: total }, (_, i) => `word${i}`).join(' ');
+      const res = await bridge.post('/grade', {
+        videoId: 'TESTwords01', title: 'Long transcript', durationSec: 600,
+        transcript: { text: transcript },
+      });
+      assert.equal(res.status, 200);
+      assert.equal(res.json.transcriptWords, total);
+      const prompt = bridge.fake.lastPrompt();
+      assert.match(prompt, new RegExp(`transcript length: ${total} spoken words`));
+      assert.match(prompt, new RegExp(`pace: ${Math.round(total / 10)} spoken words/min`));
+      assert.ok(prompt.includes(TRIM_MARKER));
+
+      const stored = await bridge.get('/transcript?v=TESTwords01');
+      assert.equal(stored.status, 200);
+      assert.equal(stored.json.text, transcript);
+      assert.equal(stored.json.text.includes(TRIM_MARKER), false);
+    });
+  });
 
 test('POST /grade without a transcript reuses the stored one, and 400s when there is none',
   async () => {
@@ -274,6 +307,77 @@ test('changing a base URL clears that provider key', async () => {
   });
 });
 
+test('a malformed combined settings patch changes neither endpoint nor credential', async () => {
+  await withBridge({ provider: 'claude' }, async (bridge) => {
+    const set = await bridge.post('/settings', {
+      keys: { anthropic: 'sk-ant-EXAMPLE-NOT-A-KEY' },
+    });
+    assert.equal(set.status, 200);
+    const fingerprint = set.json.keys.anthropic.fingerprint;
+    const keyFile = path.join(bridge.dataDir, 'llm-keys.json');
+    const before = readFileSync(keyFile, 'utf8');
+
+    const rejected = await bridge.post('/settings', {
+      baseUrls: { anthropic: 'https://gateway.example.com' },
+      keys: { anthropic: 42 },
+    });
+    assert.equal(rejected.status, 400);
+
+    const after = await bridge.get('/settings');
+    assert.equal(after.json.baseUrls.anthropic, 'https://api.anthropic.com');
+    assert.equal(after.json.keys.anthropic.fingerprint, fingerprint);
+    assert.equal(readFileSync(keyFile, 'utf8'), before);
+  });
+});
+
+test('settings rolls key changes back when the database commit fails', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'feediq-settings-rollback-'));
+  const keys = createKeyStore(dir);
+  const original = 'sk-ant-EXAMPLE-ORIGINAL-KEY';
+  try {
+    keys.set('anthropic', original, 'https://api.anthropic.com');
+    const settings = createSettings({
+      store: {
+        metaGet: () => null,
+        metaPut: () => { throw new Error('database write failed'); },
+      },
+      keys,
+      log: () => {},
+    });
+    assert.throws(() => settings.patch({
+      baseUrls: { anthropic: 'https://gateway.example.com' },
+      keys: { anthropic: 'sk-ant-EXAMPLE-REPLACEMENT-KEY' },
+    }), /database write failed/);
+    assert.equal(settings.baseUrlFor('anthropic'), 'https://api.anthropic.com');
+    assert.equal(keys.get('anthropic', 'https://api.anthropic.com'), original);
+    assert.equal(keys.get('anthropic', 'https://gateway.example.com'), '');
+  } finally {
+    keys.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('key store atomically replaces 0600 files, keeps one backup and rejects corruption', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'feediq-atomic-keys-'));
+  const file = path.join(dir, 'llm-keys.json');
+  const backup = `${file}.bak`;
+  const store = createKeyStore(dir);
+  try {
+    store.set('anthropic', 'sk-ant-EXAMPLE-FIRST-KEY', 'https://api.anthropic.com');
+    store.set('anthropic', 'sk-ant-EXAMPLE-SECOND-KEY', 'https://api.anthropic.com');
+    assert.match(readFileSync(file, 'utf8'), /SECOND-KEY/);
+    assert.match(readFileSync(backup, 'utf8'), /FIRST-KEY/);
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    assert.equal(statSync(backup).mode & 0o777, 0o600);
+    assert.equal(readdirSync(dir).some((name) => name.includes('.tmp-')), false);
+  } finally { store.dispose(); }
+
+  try {
+    writeFileSync(file, '{"version":1,"keys":', { mode: 0o600 });
+    assert.throws(() => createKeyStore(dir), /llm-keys\.json is corrupt/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('settings rejects http, loopback and malformed base URLs', async () => {
   await withBridge({ provider: 'claude' }, async (bridge) => {
     for (const baseUrl of ['http://example.com', 'https://127.0.0.1:9000', 'not a url']) {
@@ -435,10 +539,27 @@ test('origin, token and Host rules', async () => {
     assert.equal(moz.status, 200);
     assert.equal(moz.headers['access-control-allow-origin'], MOZ_ORIGIN);
 
+    const safari = await bridge.post('/grades', { ids: [] }, {
+      headers: { Origin: SAFARI_ORIGIN },
+    });
+    assert.equal(safari.status, 200);
+    assert.equal(safari.headers['access-control-allow-origin'], SAFARI_ORIGIN);
+
+    const safariNoToken = await request({
+      port: bridge.port, method: 'POST', path: '/grades', body: { ids: [] },
+      headers: { Origin: SAFARI_ORIGIN },
+    });
+    assert.equal(safariNoToken.status, 401);
+
     const page = await bridge.post('/grades', { ids: [] }, {
       headers: { Origin: 'https://www.youtube.com' },
     });
     assert.equal(page.status, 403);
+
+    const malformedSafari = await bridge.post('/grades', { ids: [] }, {
+      headers: { Origin: 'safari-web-extension://111111112222-3333-4444-555555555555' },
+    });
+    assert.equal(malformedSafari.status, 403);
 
     // No Origin at all (curl) is fine, but the token is still required.
     const noToken = await request({
@@ -596,6 +717,12 @@ test('fact-check runs on a CLI provider, caches, and 409s on an HTTP provider', 
     assert.equal(first.json.trust, 8);
     assert.equal(first.json.cached, false);
     assert.equal(first.json.issues[0].assessment, 'questionable');
+    const db = new DatabaseSync(path.join(bridge.dataDir, 'feediq.db'));
+    try {
+      const saved = db.prepare('SELECT factcheckVersion FROM factchecks WHERE videoId = ?')
+        .get('TESTfact001');
+      assert.equal(saved.factcheckVersion, FACTCHECK_VERSION);
+    } finally { db.close(); }
 
     // The fact-check prompt must carry neither the profile nor interest titles.
     const prompt = bridge.fake.lastPrompt();
@@ -616,6 +743,106 @@ test('fact-check runs on a CLI provider, caches, and 409s on an HTTP provider', 
     const refused = await bridge.post('/factcheck', { videoId: 'TESTfact002' });
     assert.equal(refused.status, 409);
   });
+});
+
+test('a stale fact-check version is a cache miss and is refreshed lazily', async () => {
+  await withBridge({ provider: 'claude' }, async (bridge) => {
+    await bridge.post('/grade', {
+      videoId: 'TESTfactver', title: 'Versioned check', transcript: { text: TRANSCRIPT },
+    });
+    const first = await bridge.post('/factcheck', { videoId: 'TESTfactver' });
+    assert.equal(first.status, 200);
+    assert.equal(bridge.fake.invocationsOf('factcheck').length, 1);
+
+    const db = new DatabaseSync(path.join(bridge.dataDir, 'feediq.db'));
+    try {
+      db.prepare('UPDATE factchecks SET factcheckVersion = ? WHERE videoId = ?')
+        .run(FACTCHECK_VERSION - 1, 'TESTfactver');
+    } finally { db.close(); }
+
+    const refreshed = await bridge.post('/factcheck', { videoId: 'TESTfactver' });
+    assert.equal(refreshed.status, 200);
+    assert.equal(refreshed.json.cached, false);
+    assert.equal(bridge.fake.invocationsOf('factcheck').length, 2);
+  });
+});
+
+test('an HTTP provider 401 propagates without a strict-JSON retry', async () => {
+  const previous = process.env.FEEDIQ_ALLOW_INSECURE_BASE_URL;
+  process.env.FEEDIQ_ALLOW_INSECURE_BASE_URL = '1';
+  const fake = await createFakeOpenAiServer(() => ({ status: 401, json: { error: 'unauthorized' } }));
+  try {
+    await withBridge({ provider: 'claude' }, async (bridge) => {
+      await bridge.post('/settings', {
+        provider: 'openai-compat',
+        baseUrls: { 'openai-compat': fake.baseUrl },
+        models: { 'openai-compat': 'fake-model' },
+        keys: { 'openai-compat': 'fw_EXAMPLE' },
+      });
+      const res = await bridge.post('/grade', {
+        videoId: 'TESThttp401', title: 'Unauthorized', transcript: { text: TRANSCRIPT },
+      });
+      assert.ok(res.status >= 400);
+      assert.match(res.json.error, /HTTP 401/);
+      assert.equal(fake.requests.length, 1);
+    });
+  } finally {
+    await fake.close();
+    if (previous === undefined) delete process.env.FEEDIQ_ALLOW_INSECURE_BASE_URL;
+    else process.env.FEEDIQ_ALLOW_INSECURE_BASE_URL = previous;
+  }
+});
+
+test('installer waits for authenticated health instead of trusting the token file', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'feediq-install-health-'));
+  const tokenPath = path.join(dir, 'pairing-token');
+  const token = 'pairing-token-example';
+  writeFileSync(tokenPath, `${token}\n`, { mode: 0o600 });
+  let polls = 0;
+  const fake = await createFakeOpenAiServer(({ headers }) => {
+    polls += 1;
+    return {
+      json: {
+        ok: true,
+        paired: headers['x-feediq-token'] === token && polls >= 2,
+      },
+    };
+  });
+  try {
+    const port = Number(new URL(fake.baseUrl).port);
+    const result = await waitForHealth({ tokenPath, port, timeoutMs: 3000 });
+    assert.equal(result, token);
+    assert.ok(polls >= 2, 'token existence was mistaken for service health');
+    assert.equal(fake.requests.at(-1).headers['x-feediq-token'], token);
+    assert.equal(fake.requests.at(-1).url, '/health');
+  } finally {
+    await fake.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('uninstall aborts before deleting files on an unrecognized bootout failure', () => {
+  const dataDir = mkdtempSync(path.join(tmpdir(), 'feediq-uninstall-abort-'));
+  const appDir = path.join(dataDir, 'app');
+  const target = path.join(dataDir, 'com.feediq.bridge.plist');
+  writeFileSync(target, 'plist');
+  writeFileSync(path.join(dataDir, 'sentinel'), 'user data');
+  // plan() resolves the installed app at dataDir/app; a directory is enough to
+  // prove it survives because bootout must happen before the first remove call.
+  mkdirSync(appDir);
+  try {
+    assert.throws(() => uninstallMacOS(
+      { dryRun: false, purge: true, dataDir },
+      {
+        target,
+        uid: 501,
+        bootout: () => { throw new Error('Operation not permitted'); },
+      },
+    ), /Operation not permitted/);
+    assert.equal(existsSync(target), true);
+    assert.equal(existsSync(appDir), true);
+    assert.equal(existsSync(path.join(dataDir, 'sentinel')), true);
+  } finally { rmSync(dataDir, { recursive: true, force: true }); }
 });
 
 test('the bridge refuses to start on the default data dir while FEEDIQ_TEST=1', async () => {

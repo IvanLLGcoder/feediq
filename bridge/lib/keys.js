@@ -13,7 +13,11 @@
 // endpoint. Otherwise `POST /settings {baseUrls:{anthropic:'https://evil…'}}`
 // would silently redirect a live credential to an attacker-chosen host.
 
-import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import {
+  chmodSync, closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync,
+  unlinkSync, writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
 import { fingerprint, registerSecretSource } from './security.js';
 
@@ -70,6 +74,9 @@ const envKey = (provider, baseUrl) => {
  *   get(provider: string, baseUrl: string): string,
  *   set(provider: string, key: string, baseUrl: string): void,
  *   clear(provider: string): void,
+ *   snapshot(): Record<string, {key: string, baseUrl: string, savedAt: string}>,
+ *   update(changes: Record<string, {key: string, baseUrl: string}|null>): void,
+ *   replace(snapshot: Record<string, {key: string, baseUrl: string, savedAt: string}>): void,
  *   status(provider: string, baseUrl: string): KeyStatus,
  *   secrets(): string[],
  *   dispose(): void,
@@ -77,33 +84,90 @@ const envKey = (provider, baseUrl) => {
  */
 export function createKeyStore(dataDir) {
   const file = path.join(dataDir, 'llm-keys.json');
+  const backup = `${file}.bak`;
   /** @type {Record<string, {key: string, baseUrl: string, savedAt: string}>} */
   let entries = {};
 
+  const corruption = () => new Error('llm-keys.json is corrupt; restore llm-keys.json.bak '
+    + 'or remove the file only after confirming its keys are no longer needed');
+
+  const cloneEntries = (value = entries) => Object.fromEntries(
+    Object.entries(value).map(([provider, entry]) => [provider, { ...entry }]),
+  );
+
   const load = () => {
+    let text;
     try {
-      const parsed = JSON.parse(readFileSync(file, 'utf8'));
-      const stored = parsed && typeof parsed === 'object' ? parsed.keys : null;
-      entries = {};
-      if (stored && typeof stored === 'object') {
-        for (const provider of KEYED_PROVIDERS) {
-          const entry = stored[provider];
-          if (entry && typeof entry.key === 'string' && entry.key)
-            entries[provider] = {
-              key: entry.key,
-              baseUrl: typeof entry.baseUrl === 'string' ? entry.baseUrl : '',
-              savedAt: typeof entry.savedAt === 'string' ? entry.savedAt : '',
-            };
-        }
-      }
-    } catch { entries = {}; /* no key file yet, or unreadable */ }
+      text = readFileSync(file, 'utf8');
+    } catch (error) {
+      if (error?.code === 'ENOENT') return;
+      throw new Error('could not read llm-keys.json; check its owner and mode');
+    }
+    let parsed;
+    try { parsed = JSON.parse(text); }
+    catch { throw corruption(); }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
+      || parsed.version !== 1 || !parsed.keys || typeof parsed.keys !== 'object'
+      || Array.isArray(parsed.keys)) throw corruption();
+    const loaded = {};
+    for (const provider of KEYED_PROVIDERS) {
+      const entry = parsed.keys[provider];
+      if (entry == null) continue;
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)
+        || typeof entry.key !== 'string' || !entry.key
+        || typeof entry.baseUrl !== 'string' || typeof entry.savedAt !== 'string')
+        throw corruption();
+      loaded[provider] = {
+        key: entry.key,
+        baseUrl: entry.baseUrl,
+        savedAt: entry.savedAt,
+      };
+    }
+    entries = loaded;
   };
   load();
 
-  const persist = () => {
-    writeFileSync(file, JSON.stringify({ version: 1, keys: entries }) + '\n', { mode: 0o600 });
-    // writeFileSync applies the mode only on create; enforce it on overwrite too.
-    try { chmodSync(file, 0o600); } catch { /* best effort */ }
+  const syncDirectory = () => {
+    let fd;
+    try {
+      fd = openSync(dataDir, 'r');
+      fsyncSync(fd);
+    } catch { /* some filesystems do not permit directory fsync */ }
+    finally {
+      if (fd !== undefined) {
+        try { closeSync(fd); } catch { /* best effort after directory sync */ }
+      }
+    }
+  };
+
+  const atomicWrite = (target, data) => {
+    const temp = `${target}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
+    let fd;
+    try {
+      fd = openSync(temp, 'wx', 0o600);
+      writeFileSync(fd, data, 'utf8');
+      fsyncSync(fd);
+      closeSync(fd);
+      fd = undefined;
+      chmodSync(temp, 0o600);
+      renameSync(temp, target);
+      chmodSync(target, 0o600);
+      syncDirectory();
+    } catch (error) {
+      if (fd !== undefined) {
+        try { closeSync(fd); } catch { /* already closed */ }
+      }
+      try { unlinkSync(temp); } catch { /* absent */ }
+      throw error;
+    }
+  };
+
+  const persist = (next) => {
+    const data = JSON.stringify({ version: 1, keys: next }) + '\n';
+    // Preserve the last known-good primary before replacing it. Both backup and
+    // primary use same-directory temp+fsync+rename, so a crash cannot truncate either.
+    if (existsSync(file)) atomicWrite(backup, readFileSync(file));
+    atomicWrite(file, data);
   };
 
   const unregister = registerSecretSource(() => Object.values(entries).map((e) => e.key));
@@ -117,17 +181,33 @@ export function createKeyStore(dataDir) {
     },
     set(provider, key, baseUrl) {
       if (!KEYED_PROVIDERS.includes(provider)) return;
-      if (!key) {
-        delete entries[provider];
-      } else {
-        entries[provider] = { key, baseUrl, savedAt: new Date().toISOString() };
-      }
-      persist();
+      this.update({ [provider]: key ? { key, baseUrl } : null });
     },
     clear(provider) {
       if (!entries[provider]) return;
-      delete entries[provider];
-      persist();
+      this.update({ [provider]: null });
+    },
+    snapshot() {
+      return cloneEntries();
+    },
+    update(changes) {
+      const next = cloneEntries();
+      for (const [provider, change] of Object.entries(changes)) {
+        if (!KEYED_PROVIDERS.includes(provider)) continue;
+        if (!change?.key) delete next[provider];
+        else next[provider] = {
+          key: change.key,
+          baseUrl: change.baseUrl,
+          savedAt: new Date().toISOString(),
+        };
+      }
+      persist(next);
+      entries = next;
+    },
+    replace(snapshot) {
+      const next = cloneEntries(snapshot);
+      persist(next);
+      entries = next;
     },
     status(provider, baseUrl) {
       const entry = entries[provider];

@@ -103,8 +103,6 @@ export function createSettings({ store, keys, log }) {
     }
   } catch { /* corrupt row: defaults */ }
 
-  const persist = () => store.metaPut(META_KEY, JSON.stringify(current));
-
   const modelFor = (provider = current.provider) =>
     current.models[provider] || DEFAULT_MODELS[provider] || '';
 
@@ -174,16 +172,9 @@ export function createSettings({ store, keys, log }) {
     if (body.codexPath != null) next.codexPath = validateBinPath(body.codexPath);
     if (body.claudePath != null) next.claudePath = validateBinPath(body.claudePath);
 
-    const cleared = [];
-    for (const provider of KEYED_PROVIDERS)
-      if (next.baseUrls[provider] !== current.baseUrls[provider]) {
-        keys.clear(provider);
-        cleared.push(provider);
-      }
-
-    current = next;
-    persist();
-
+    // Validate credentials before any setting, database row or key file changes.
+    /** @type {Record<string, {key: string, baseUrl: string}|null>} */
+    const keyChanges = {};
     if (body.keys != null) {
       if (typeof body.keys !== 'object' || Array.isArray(body.keys))
         throw badRequest('keys must be an object');
@@ -193,10 +184,34 @@ export function createSettings({ store, keys, log }) {
         if (typeof value !== 'string') throw badRequest('key must be a string');
         const key = value.trim();
         if (key.length > 512 || /[^\x20-\x7e]/.test(key)) throw badRequest('invalid key');
-        // An empty string clears; anything else binds to the CURRENT base URL.
-        keys.set(provider, key, baseUrlFor(provider));
+        keyChanges[provider] = key ? { key, baseUrl: next.baseUrls[provider] } : null;
       }
     }
+
+    const cleared = [];
+    for (const provider of KEYED_PROVIDERS)
+      if (next.baseUrls[provider] !== current.baseUrls[provider]) {
+        cleared.push(provider);
+        // A replacement key in the same fully-validated patch binds to the new
+        // URL; otherwise the old credential is cleared before it can be redirected.
+        if (!(provider in keyChanges)) keyChanges[provider] = null;
+      }
+
+    const previousKeys = keys.snapshot();
+    const changedKeys = Object.keys(keyChanges).length > 0;
+    if (changedKeys) keys.update(keyChanges);
+    try {
+      store.metaPut(META_KEY, JSON.stringify(next));
+    } catch (error) {
+      if (changedKeys) {
+        try { keys.replace(previousKeys); }
+        catch (rollbackError) {
+          log(`settings key rollback failed: ${rollbackError?.message || rollbackError}`);
+        }
+      }
+      throw error;
+    }
+    current = next;
 
     log(`settings updated: provider ${current.provider}, model ${modelLabel()}`
       + (cleared.length ? `, keys cleared for ${cleared.join('/')} (base URL changed)` : ''));
