@@ -12,7 +12,9 @@
  * re-attaches them (re-entrant: registration is idempotent).
  */
 
-import { MAIN_WORLD_FETCH_MSG, mainWorldEnabled } from '../runtime/extension-runtime.js';
+import {
+  MAIN_WORLD_FETCH_MSG, mainWorldEnabled, persistedYtSlot,
+} from '../runtime/extension-runtime.js';
 import { DEFAULT_BRIDGE_PORT } from '../shared/constants.js';
 import { MSG, PORT_NAME } from '../shared/messages.js';
 import { ERR, ROUTES, TIMEOUTS, isRoutePath } from '../shared/protocol.js';
@@ -27,12 +29,8 @@ const CONTENT_ROUTES = new Set([
 ]);
 
 const KEEPALIVE_MS = 20000;
-const YT_SPACING_MS = 2000;
 const MAX_QUERY_PARAMS = 8;
 const MAIN_WORLD_URL_RE = /^https:\/\/(?:www|m|music)\.youtube\.com\//;
-
-/** @param {number} ms */
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // -------------------------------------------------------------- keepalive ---
 
@@ -254,20 +252,7 @@ let slotChain = Promise.resolve();
  * @returns {Promise<number>} the granted timestamp
  */
 export function grantYtSlot() {
-  const run = slotChain.then(async () => {
-    const store = api()?.storage?.local;
-    let last = 0;
-    if (store) {
-      try { last = Number((await store.get('lastYtCallAt'))?.lastYtCallAt) || 0; } catch { last = 0; }
-    }
-    const now = Date.now();
-    if (last > now) last = 0; // clock moved backwards; do not stall forever
-    const wait = last + YT_SPACING_MS - now;
-    if (wait > 0) await sleep(wait);
-    const at = Date.now();
-    if (store) { try { await store.set({ lastYtCallAt: at }); } catch { /* best effort */ } }
-    return at;
-  });
+  const run = slotChain.then(() => persistedYtSlot(api()?.storage?.local));
   slotChain = run.then(() => {}, () => {});
   return run;
 }

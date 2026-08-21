@@ -24,6 +24,7 @@ const PREFS_STORAGE_KEY = 'feediq:prefs:v1';
 const TOKEN_STORAGE_KEY = 'feediq:bridge-token:v1';
 const YOUTUBE_STAMP_KEY = 'feediq:last-youtube-call:v1';
 const YOUTUBE_LOCK = 'feediq:youtube-network:v1';
+const PREFS_LOCK = 'feediq:preferences:v1';
 const YOUTUBE_SPACING_MS = 2000;
 
 /** @type {{openSettings?:()=>unknown, reportError?:(message:string)=>void}} */
@@ -203,30 +204,36 @@ function notifyPrefListeners(keys) {
 
 /** Write only whitelisted, correctly typed prefs. */
 export async function setPrefs(patch) {
-  const current = await getPrefs();
-  const changed = [];
-  const next = { ...current };
-  for (const key of PREF_KEYS) {
-    if (patch && Object.prototype.hasOwnProperty.call(patch, key) && isValidPref(key, patch[key])) {
-      if (next[key] !== patch[key]) changed.push(key);
-      next[key] = patch[key];
+  const locks = globalThis.navigator?.locks;
+  if (!locks || typeof locks.request !== 'function') {
+    throw new Error('Web Locks are unavailable; FeedIQ cannot safely update preferences across tabs.');
+  }
+  return locks.request(PREFS_LOCK, async () => {
+    const current = await getPrefs();
+    const changed = [];
+    const next = { ...current };
+    for (const key of PREF_KEYS) {
+      if (patch && Object.prototype.hasOwnProperty.call(patch, key) && isValidPref(key, patch[key])) {
+        if (next[key] !== patch[key]) changed.push(key);
+        next[key] = patch[key];
+      }
     }
-  }
-  const publicPrefs = {};
-  for (const key of PREF_KEYS) {
-    if (key !== 'bridgeToken') publicPrefs[key] = next[key];
-  }
-  if (changed.some((key) => key !== 'bridgeToken')) {
-    await gm().setValue(PREFS_STORAGE_KEY, publicPrefs);
-  }
-  if (changed.includes('bridgeToken')) await gm().setValue(TOKEN_STORAGE_KEY, next.bridgeToken);
+    const publicPrefs = {};
+    for (const key of PREF_KEYS) {
+      if (key !== 'bridgeToken') publicPrefs[key] = next[key];
+    }
+    if (changed.some((key) => key !== 'bridgeToken')) {
+      await gm().setValue(PREFS_STORAGE_KEY, publicPrefs);
+    }
+    if (changed.includes('bridgeToken')) await gm().setValue(TOKEN_STORAGE_KEY, next.bridgeToken);
 
-  const publicChanged = changed.filter((key) => key !== 'bridgeToken');
-  if (publicChanged.length) {
-    notifyPrefListeners(publicChanged);
-    getPrefChannel()?.postMessage(publicChanged);
-  }
-  return getPrefs();
+    const publicChanged = changed.filter((key) => key !== 'bridgeToken');
+    if (publicChanged.length) {
+      notifyPrefListeners(publicChanged);
+      getPrefChannel()?.postMessage(publicChanged);
+    }
+    return getPrefs();
+  });
 }
 
 /** Subscribe to cross-tab preference changes. */
@@ -245,9 +252,10 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  * lock protects call starts, not response downloads or body parsing.
  * @param {string} url
  * @param {object} init
+ * @param {{timeoutMs?:number}} [opts]
  * @returns {Promise<{ok:boolean,status:number,text:string}>}
  */
-export async function youtubeRequest(url, init) {
+export async function youtubeRequest(url, init, { timeoutMs = TIMEOUTS.transcript } = {}) {
   const nav = globalThis.navigator;
   if (!nav?.locks || typeof nav.locks.request !== 'function') {
     const error = new Error('Web Locks are unavailable; automatic grading is paused to protect YouTube.');
@@ -257,17 +265,46 @@ export async function youtubeRequest(url, init) {
     }
     throw error;
   }
+  const ms = Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? Math.min(Number(timeoutMs), TIMEOUTS.transcript)
+    : TIMEOUTS.transcript;
   /** @type {Promise<Response>|null} */
   let responsePromise = null;
-  await nav.locks.request(YOUTUBE_LOCK, async () => {
-    const previous = Number(await gm().getValue(YOUTUBE_STAMP_KEY, 0)) || 0;
-    const wait = previous + YOUTUBE_SPACING_MS - Date.now();
-    if (wait > 0) await sleep(wait);
-    await gm().setValue(YOUTUBE_STAMP_KEY, Date.now());
-    responsePromise = fetch(url, { ...init, credentials: 'include' });
-  });
-  const response = await responsePromise;
-  return { ok: response.ok, status: response.status, text: await response.text() };
+  const controller = new AbortController();
+  let timedOut = false;
+  let timer = null;
+  try {
+    await nav.locks.request(YOUTUBE_LOCK, async () => {
+      let previous = Number(await gm().getValue(YOUTUBE_STAMP_KEY, 0));
+      const now = Date.now();
+      if (!Number.isFinite(previous) || previous < 0 || previous > now) previous = 0;
+      const wait = previous + YOUTUBE_SPACING_MS - now;
+      if (wait > 0) await sleep(wait);
+      await gm().setValue(YOUTUBE_STAMP_KEY, Date.now());
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, ms);
+      responsePromise = fetch(url, { ...init, signal: controller.signal, credentials: 'include' });
+    });
+    const response = await responsePromise;
+    return { ok: response.ok, status: response.status, text: await response.text() };
+  } catch (error) {
+    if (timedOut) throw youtubeTimeoutError(ms);
+    throw error;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
+/** @param {number} timeoutMs @returns {Error & {code:string, timeoutMs:number}} */
+function youtubeTimeoutError(timeoutMs) {
+  const error = /** @type {Error & {code:string, timeoutMs:number}} */ (
+    new Error(`YouTube request timed out after ${timeoutMs}ms`));
+  error.name = 'YouTubeRequestTimeout';
+  error.code = ERR.TIMEOUT;
+  error.timeoutMs = timeoutMs;
+  return error;
 }
 
 /** Open the in-page settings modal. */

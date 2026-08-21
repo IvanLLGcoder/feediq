@@ -10,9 +10,13 @@ import { Element, makeChip, makeTile } from './helpers/mini-dom.mjs';
 import {
   gradeConfidence,
   CAPS, HOST_POSITION_ATTR, bandFor, chipView, cleanText, clampScore, hasLiveConsumer,
-  hasUserScores, isLiveTile, liveChipId, modelComposite, normalizeGrade, overlayComposite,
-  releaseHostPosition, round1, tileVideoId, videoIdFromHref,
+  hasCompleteUserScores, hasUserScores, isLiveTile, liveChipId, modelComposite, normalizeGrade,
+  overlayComposite, releaseHostPosition, round1, tileVideoId, videoIdFromHref,
 } from '../extension/src/content/chips.js';
+import {
+  MAX_INACTIVE_VIDEO_RECORDS, evictInactiveRecords, sweepDisconnectedChips,
+} from '../extension/src/content/retention.js';
+import { ratingBody } from '../extension/src/content/rating.js';
 import {
   SCAN_MUTATION_OPTIONS, SKIP_MARK, handleScanMutations, isSkippableTile,
   isoDurationToSec, revalidateTiles, textOf, tileBinding, tileInfo, tsToSec,
@@ -173,6 +177,8 @@ test('the user overlay changes the displayed composite but not the model one', (
   assert.equal(modelComposite(grade), 6.5);
   assert.equal(hasUserScores(null), false);
   assert.equal(hasUserScores({ insight: 3 }), true);
+  assert.equal(hasCompleteUserScores({ insight: 3 }), false);
+  assert.equal(hasCompleteUserScores({ insight: 3, depth: 4, craft: 5, novelty: 6 }), true);
   assert.equal(overlayComposite(grade, { insight: 4 }), 5.5);
   assert.equal(overlayComposite(grade, null), 6.5);
   assert.equal(modelComposite(grade), 6.5, 'the model composite must be untouched');
@@ -584,14 +590,84 @@ test('a low grade the model could not support is shown, not asserted', () => {
   // A missing confidence is neutral, not certainty — old rows predate the field.
   assert.equal(chipView({ status: 'done', grade: low }, prefs).state, 'unsure');
 
-  // The viewer's own rating is their call and always stands.
-  const rated = chipView(
+  // One viewer axis still leaves three uncertain model axes, so it cannot
+  // turn the hybrid score into an assertion.
+  const partlyRated = chipView(
     { status: 'done', grade: { ...low, confidence: 0.1 }, userScores: { insight: 2 } },
     prefs,
   );
-  assert.equal(rated.text, '✗');
+  assert.equal(partlyRated.state, 'unsure');
+  assert.equal(partlyRated.text, '3');
+
+  // Once every axis is the viewer's own number, the confidence gate no longer
+  // applies to the composite.
+  const fullyRated = chipView({
+    status: 'done',
+    grade: { ...low, confidence: 0.1 },
+    userScores: { insight: 2, depth: 2, craft: 2, novelty: 2 },
+  }, prefs);
+  assert.equal(fullyRated.text, '✗');
 
   assert.equal(gradeConfidence({ confidence: 5 }), 1);
   assert.equal(gradeConfidence({ confidence: -1 }), 0);
   assert.equal(gradeConfidence(null), 0.5);
+});
+
+test('ratings round-trip a complete displayed grade identity and stay legacy-compatible', () => {
+  const grade = {
+    gradeVersion: 3,
+    transcriptVersion: 4,
+    contentHash: 'content-hash-from-the-visible-grade',
+  };
+  assert.deepEqual(ratingBody('dQw4w9WgXcQ', { insight: 8 }, ' useful ', grade), {
+    videoId: 'dQw4w9WgXcQ',
+    insight: 8,
+    gradeVersion: 3,
+    transcriptVersion: 4,
+    contentHash: 'content-hash-from-the-visible-grade',
+    comment: 'useful',
+  });
+  assert.deepEqual(ratingBody('dQw4w9WgXcQ', { insight: 8 }, '', {}), {
+    videoId: 'dQw4w9WgXcQ', insight: 8,
+  });
+  assert.deepEqual(ratingBody('dQw4w9WgXcQ', { insight: 8 }, '', {
+    gradeVersion: 3, contentHash: 'partial',
+  }), { videoId: 'dQw4w9WgXcQ', insight: 8 }, 'a partial identity is never submitted');
+
+  const normalized = normalizeGrade({
+    iq: 6, insight: 6, depth: 6, craft: 6, novelty: 6, ...grade,
+  });
+  assert.equal(normalized.gradeVersion, grade.gradeVersion);
+  assert.equal(normalized.transcriptVersion, grade.transcriptVersion);
+  assert.equal(normalized.contentHash, grade.contentHash);
+});
+
+test('long-scroll retention is bounded without evicting displayed or in-flight records', () => {
+  const videos = new Map();
+  for (let i = 0; i < MAX_INACTIVE_VIDEO_RECORDS + 80; i += 1) {
+    const id = `inactive-${String(i).padStart(4, '0')}`;
+    videos.set(id, { id, status: 'done', transcript: 'retained transcript', lastTouched: i });
+  }
+
+  const activeId = 'activefeed1';
+  const activeChip = makeChip(makeTile({ videoId: activeId }), activeId);
+  const chipsById = new Map([[activeId, new Set([activeChip])]]);
+  videos.set(activeId, { id: activeId, status: 'done', lastTouched: 0 });
+  const inFlightId = 'oldest-flight';
+  videos.set(inFlightId, { id: inFlightId, status: 'grading', lastTouched: 0 });
+  const watchId = 'watch-record';
+  videos.set(watchId, { id: watchId, status: 'done', lastTouched: 0 });
+
+  evictInactiveRecords(videos, {
+    chipsById, watchId, maxInactive: MAX_INACTIVE_VIDEO_RECORDS,
+  });
+  assert.ok(videos.size <= MAX_INACTIVE_VIDEO_RECORDS + 3);
+  assert.equal(videos.has(activeId), true, 'a displayed feed record must never be evicted');
+  assert.equal(videos.has(inFlightId), true, 'an in-flight record must never be evicted');
+  assert.equal(videos.has(watchId), true, 'the displayed watch record must never be evicted');
+
+  const detached = { isConnected: false };
+  const registry = new Map([['gone', new Set([detached])], ['empty', new Set()]]);
+  assert.equal(sweepDisconnectedChips(registry), 1);
+  assert.equal(registry.size, 0, 'detached nodes and empty id sets are both released');
 });

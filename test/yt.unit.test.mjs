@@ -11,6 +11,7 @@ import {
 import { extractJson, hasCachedContext, invalidateContext } from '../extension/src/yt/context.js';
 import { installClientRuntime } from '../extension/src/runtime/client-runtime.js';
 import { youtubeRequest as extensionYoutubeRequest } from '../extension/src/runtime/extension-runtime.js';
+import { youtubeRequest as userscriptYoutubeRequest } from '../extension/src/runtime/userscript-runtime.js';
 import { ERR } from '../extension/src/shared/protocol.js';
 
 // Golden vector, copied ONCE from the reference prototype's paramsFor and
@@ -219,6 +220,52 @@ test('a stalled YouTube fetch times out and the transcript queue advances', asyn
     else globalThis.chrome = previousChrome;
     if (previousBrowser === undefined) delete globalThis.browser;
     else globalThis.browser = previousBrowser;
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test('a stalled userscript fetch times out and the transcript queue advances', async () => {
+  const previousNavigator = globalThis.navigator;
+  const previousGm = globalThis.GM;
+  const previousFetch = globalThis.fetch;
+  let fetches = 0;
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
+    locks: { async request(_name, callback) { return callback(); } },
+  } });
+  globalThis.GM = {
+    getValue: async (_key, fallback) => fallback,
+    setValue: async () => {},
+  };
+  globalThis.fetch = async (_url, init) => {
+    fetches += 1;
+    if (fetches === 1) {
+      return new Promise((_resolve, reject) => {
+        init.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')),
+          { once: true });
+      });
+    }
+    return { ok: true, status: 200, text: async () => 'second completed' };
+  };
+  const queued = createTranscriptQueue((id) => userscriptYoutubeRequest(
+    `https://www.youtube.com/${id}`,
+    { method: 'POST', headers: {}, body: '{}' },
+    { timeoutMs: 15 },
+  ));
+  try {
+    const stalled = queued('first');
+    const later = queued('second');
+    await assert.rejects(() => stalled, (error) => {
+      assert.equal(error.name, 'YouTubeRequestTimeout');
+      assert.equal(error.code, ERR.TIMEOUT);
+      return true;
+    });
+    assert.equal((await later).text, 'second completed');
+    assert.equal(fetches, 2);
+  } finally {
+    if (previousNavigator === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, 'navigator', { configurable: true, value: previousNavigator });
+    if (previousGm === undefined) delete globalThis.GM;
+    else globalThis.GM = previousGm;
     globalThis.fetch = previousFetch;
   }
 });

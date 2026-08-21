@@ -10,17 +10,38 @@ import { hideTip, placeNear, setTipSuppressed } from './tooltip.js';
 export const COMMENT_MAX = 2000;
 
 /**
+ * Build a rating payload bound to the exact grade shown to the viewer. Older
+ * bridges omit the identity trio; in that case the legacy payload is retained.
+ * @param {string} videoId
+ * @param {Record<string, number>} patch
+ * @param {string} [comment]
+ * @param {?object} [grade]
+ * @returns {Record<string, any>}
+ */
+export function ratingBody(videoId, patch, comment, grade) {
+  const body = { videoId, ...patch };
+  if (grade && grade.gradeVersion != null && grade.transcriptVersion != null
+      && typeof grade.contentHash === 'string' && grade.contentHash) {
+    body.gradeVersion = grade.gradeVersion;
+    body.transcriptVersion = grade.transcriptVersion;
+    body.contentHash = grade.contentHash;
+  }
+  const text = (comment || '').trim();
+  if (text) body.comment = text.slice(0, COMMENT_MAX);
+  return body;
+}
+
+/**
  * Send one or more axis scores (and an optional comment) for a video.
  * @param {string} videoId
  * @param {Record<string, number>} patch axis -> 1..10
  * @param {string} [comment]
+ * @param {?object} [grade] the grade currently displayed beside the controls
  * @returns {Promise<{ok: boolean, userScores: object}>}
  */
-export function submitRating(videoId, patch, comment) {
-  const body = { videoId, ...patch };
-  const text = (comment || '').trim();
-  if (text) body.comment = text.slice(0, COMMENT_MAX);
-  return bridgePost(ROUTES.RATE, body, { timeoutMs: TIMEOUTS.rate });
+export function submitRating(videoId, patch, comment, grade) {
+  return bridgePost(ROUTES.RATE, ratingBody(videoId, patch, comment, grade),
+    { timeoutMs: TIMEOUTS.rate });
 }
 
 /**

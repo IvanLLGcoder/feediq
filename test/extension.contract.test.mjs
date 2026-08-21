@@ -321,3 +321,33 @@ test('YT slot grants are serialized at least two seconds apart and persisted', a
   const stored = await runtime.api.storage.local.get('lastYtCallAt');
   assert.equal(stored.lastYtCallAt, first);
 });
+
+test('two tabs preserve global spacing through shared storage when the worker is asleep', async () => {
+  const originalSendMessage = runtime.api.runtime.sendMessage;
+  const originalFetch = globalThis.fetch;
+  const starts = [];
+  runtime.api.runtime.sendMessage = async () => { throw new Error('worker asleep'); };
+  globalThis.fetch = async () => {
+    starts.push(Date.now());
+    return { ok: true, status: 200, text: async () => 'ok' };
+  };
+  await runtime.api.storage.local.set({ lastYtCallAt: 0 });
+  const moduleUrl = new URL('../extension/src/runtime/extension-runtime.js', import.meta.url);
+  try {
+    const tabA = await import(`${moduleUrl.href}?tab=a-${Math.random()}`);
+    const tabB = await import(`${moduleUrl.href}?tab=b-${Math.random()}`);
+    await Promise.all([
+      tabA.youtubeRequest('https://www.youtube.com/a', { method: 'POST', headers: {}, body: '{}' }),
+      tabB.youtubeRequest('https://www.youtube.com/b', { method: 'POST', headers: {}, body: '{}' }),
+    ]);
+    assert.equal(starts.length, 2);
+    starts.sort((a, b) => a - b);
+    assert.ok(starts[1] - starts[0] >= 2000,
+      `workerless tab starts were only ${starts[1] - starts[0]}ms apart`);
+    const stored = await runtime.api.storage.local.get('lastYtCallAt');
+    assert.equal(stored.lastYtCallAt, starts[1]);
+  } finally {
+    runtime.api.runtime.sendMessage = originalSendMessage;
+    globalThis.fetch = originalFetch;
+  }
+});

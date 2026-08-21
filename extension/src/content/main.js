@@ -23,6 +23,7 @@ import { DEFAULT_PREFS } from '../shared/pref-model.js';
 import { ERR, ROUTES, TIMEOUTS } from '../shared/protocol.js';
 import { createTranscriptQueue, fetchTranscript } from '../yt/transcript.js';
 import * as chips from './chips.js';
+import * as retention from './retention.js';
 import * as scanner from './scanner.js';
 import { createWatchPanel, scoresLine } from './watch-panel.js';
 import { installInterestObserver } from './interest.js';
@@ -91,6 +92,7 @@ let prefs = { ...DEFAULT_PREFS };
  * @type {Map<string, any>}
  */
 const videos = new Map();
+let recordClock = 0;
 
 /** id -> the chips currently showing that video. @type {Map<string, Set<Element>>} */
 const chipsById = new Map();
@@ -187,6 +189,7 @@ function ensureRecord(info) {
       if (info[key] != null) rec.info[key] = info[key];
     }
   }
+  rec.lastTouched = ++recordClock;
   return rec;
 }
 
@@ -692,12 +695,13 @@ const chipHandlers = {
 function openChipRating(chip, id) {
   const rec = videos.get(id);
   if (!rec || !rec.grade) return;
+  const displayedGrade = rec.grade;
   openRatePopover(chip, {
-    title: rec.grade.title || rec.info.title || id,
-    subtitle: scoresLine(rec.grade, rec.userScores),
+    title: displayedGrade.title || rec.info.title || id,
+    subtitle: scoresLine(displayedGrade, rec.userScores),
     userScores: rec.userScores,
     isStale: () => chips.liveChipId(chip) !== id,
-    onPick: (axis, n) => submitRating(id, { [axis]: n }).then((res) => {
+    onPick: (axis, n) => submitRating(id, { [axis]: n }, undefined, displayedGrade).then((res) => {
       const next = (res && res.userScores) || { ...(rec.userScores || {}), [axis]: n };
       rec.userScores = next;
       paint(id);
@@ -817,6 +821,11 @@ function tearDownUi() {
   hideTip();
   scanner.removeAllChips(chipsById);
   offlineCircuit.reset();
+  retention.evictInactiveRecords(videos, {
+    chipsById,
+    watchId: null,
+    maxInactive: retention.MAX_INACTIVE_VIDEO_RECORDS,
+  });
 }
 
 /** Stop tile-owned retry timers; one shared probe now owns bridge recovery. */
@@ -872,6 +881,12 @@ function tick() {
   if (!prefs.enabled) return;
   scanner.scan({ processTile, chipsById, hideShorts: prefs.hideShorts });
   panel.mount();
+  retention.sweepDisconnectedChips(chipsById);
+  retention.evictInactiveRecords(videos, {
+    chipsById,
+    watchId: panel.currentId(),
+    maxInactive: retention.MAX_INACTIVE_VIDEO_RECORDS,
+  });
 }
 
 function onNavigate() {
@@ -883,6 +898,12 @@ function onNavigate() {
   applyTheme();
   if (prefs.enabled) panel.sync();
   else panel.teardown();
+  retention.sweepDisconnectedChips(chipsById);
+  retention.evictInactiveRecords(videos, {
+    chipsById,
+    watchId: panel.currentId(),
+    maxInactive: retention.MAX_INACTIVE_VIDEO_RECORDS,
+  });
   scheduleScan();
 }
 

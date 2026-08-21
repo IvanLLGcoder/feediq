@@ -12,6 +12,8 @@ import {
 } from '../runtime/userscript-runtime.js';
 import { createSettingsController } from '../settings/controller.js';
 import { createSettingsView } from '../settings/view.js';
+import { restoreModalFocus, trapModalTab } from './modal.js';
+import { runUserscriptStartup } from './startup.js';
 
 /** Display one fatal startup message without depending on userscript styling. */
 function showStartupFailure(message) {
@@ -55,6 +57,7 @@ function mountUserscriptSurface() {
   const dialog = document.createElement('section');
   dialog.className = 'fiq-userscript-dialog';
   dialog.setAttribute('role', 'dialog');
+  dialog.setAttribute('tabindex', '-1');
   dialog.setAttribute('aria-modal', 'true');
   dialog.setAttribute('aria-labelledby', 'fiq-userscript-dialog-title');
   const head = document.createElement('header');
@@ -77,7 +80,9 @@ function mountUserscriptSurface() {
   overlay.appendChild(dialog);
   host.append(gear, overlay);
 
+  let opener = null;
   const open = () => {
+    if (overlay.hidden) opener = document.activeElement;
     overlay.hidden = false;
     gear.setAttribute('aria-expanded', 'true');
     view.focusFirst();
@@ -86,16 +91,20 @@ function mountUserscriptSurface() {
     if (overlay.hidden) return;
     overlay.hidden = true;
     gear.setAttribute('aria-expanded', 'false');
-    gear.focus();
+    restoreModalFocus(opener, gear);
+    opener = null;
   };
   gear.addEventListener('click', open);
   close.addEventListener('click', shut);
   overlay.addEventListener('click', (event) => { if (event.target === overlay) shut(); });
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && !overlay.hidden) {
+    if (overlay.hidden) return;
+    if (event.key === 'Escape') {
       event.preventDefault();
       shut();
+      return;
     }
+    trapModalTab(event, dialog, document.activeElement);
   });
 
   const remount = () => {
@@ -117,12 +126,11 @@ function mountUserscriptSurface() {
   });
 }
 
-const missing = missingUserscriptApis();
-if (missing.length) {
-  showStartupFailure(`FeedIQ cannot start: this userscript manager is missing ${missing.join(', ')}.`);
-} else {
-  installClientRuntime(userscriptRuntime);
-  addUserscriptStyle(`${contentCss}\n${settingsCss}`);
-  mountUserscriptSurface();
-  startContent();
-}
+runUserscriptStartup({
+  missing: missingUserscriptApis(),
+  installRuntime: () => installClientRuntime(userscriptRuntime),
+  installStyle: () => addUserscriptStyle(`${contentCss}\n${settingsCss}`),
+  mount: mountUserscriptSurface,
+  startContent,
+  fail: showStartupFailure,
+});

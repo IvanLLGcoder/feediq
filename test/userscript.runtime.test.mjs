@@ -8,6 +8,21 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const values = new Map();
 const broadcasts = [];
 
+class FakeLocks {
+  constructor() { this.chains = new Map(); }
+  request(name, callback) {
+    const previous = this.chains.get(name) || Promise.resolve();
+    const run = previous.then(callback);
+    this.chains.set(name, run.then(() => {}, () => {}));
+    return run;
+  }
+}
+
+const installLocks = () => Object.defineProperty(globalThis, 'navigator', {
+  configurable: true,
+  value: { locks: new FakeLocks() },
+});
+
 class FakeBroadcastChannel {
   constructor(name) { this.name = name; this.listeners = []; }
   addEventListener(name, listener) { if (name === 'message') this.listeners.push(listener); }
@@ -16,6 +31,7 @@ class FakeBroadcastChannel {
 }
 
 globalThis.BroadcastChannel = FakeBroadcastChannel;
+installLocks();
 globalThis.GM = {
   getValue: async (key, fallback) => values.has(key) ? values.get(key) : fallback,
   setValue: async (key, value) => { values.set(key, value); },
@@ -25,6 +41,8 @@ globalThis.GM = {
 
 const runtime = await import('../extension/src/runtime/userscript-runtime.js');
 const { ERR, ROUTES, TIMEOUTS } = await import('../extension/src/shared/protocol.js');
+const { restoreModalFocus, trapModalTab } = await import('../extension/src/userscript/modal.js');
+const { runUserscriptStartup } = await import('../extension/src/userscript/startup.js');
 
 test('userscript bridge transport validates routes before storage or I/O', async () => {
   let calls = 0;
@@ -81,6 +99,18 @@ test('userscript preferences isolate the token and broadcast key names only', as
   assert.equal(JSON.stringify(broadcasts).includes('new-token'), false);
 });
 
+test('userscript preference read-merge-write is serialized across tabs', async () => {
+  installLocks();
+  values.set('feediq:prefs:v1', { threshold: 5, hideShorts: true });
+  await Promise.all([
+    runtime.setPrefs({ threshold: 8 }),
+    runtime.setPrefs({ hideShorts: false }),
+  ]);
+  const prefs = await runtime.getPrefs();
+  assert.equal(prefs.threshold, 8);
+  assert.equal(prefs.hideShorts, false);
+});
+
 test('userscript YouTube requests hold a persisted Web Lock only through call start', async () => {
   const sequence = [];
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
@@ -118,6 +148,71 @@ test('userscript refuses YouTube I/O and reports persistently without Web Locks'
     console.error = originalError;
   }
   assert.equal(errors.length, 1);
+});
+
+test('userscript ignores a future YouTube timestamp after a clock correction', async () => {
+  installLocks();
+  const originalFetch = globalThis.fetch;
+  const originalSetTimeout = globalThis.setTimeout;
+  const now = Date.now();
+  values.set('feediq:last-youtube-call:v1', now + 60_000);
+  globalThis.setTimeout = (callback, ms, ...args) => {
+    if (ms > TIMEOUTS.transcript) throw new Error(`unexpected spacing wait: ${ms}`);
+    return originalSetTimeout(callback, ms, ...args);
+  };
+  globalThis.fetch = async () => ({ ok: true, status: 200, text: async () => 'ok' });
+  try {
+    const response = await runtime.youtubeRequest('https://www.youtube.com/x', {}, { timeoutMs: 20 });
+    assert.equal(response.text, 'ok');
+    assert.ok(values.get('feediq:last-youtube-call:v1') < now + 60_000);
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.setTimeout = originalSetTimeout;
+  }
+});
+
+test('userscript modal traps Tab and restores the element that opened it', () => {
+  const focused = [];
+  const first = { disabled: false, hidden: false, getAttribute: () => null,
+    focus: () => focused.push('first') };
+  const last = { disabled: false, hidden: false, getAttribute: () => null,
+    focus: () => focused.push('last') };
+  const dialog = {
+    querySelectorAll: () => [first, last],
+    contains: (node) => node === first || node === last,
+    focus: () => focused.push('dialog'),
+  };
+  let prevented = 0;
+  assert.equal(trapModalTab({ key: 'Tab', shiftKey: false,
+    preventDefault: () => { prevented += 1; } }, dialog, last), true);
+  assert.equal(trapModalTab({ key: 'Tab', shiftKey: true,
+    preventDefault: () => { prevented += 1; } }, dialog, first), true);
+  assert.deepEqual(focused, ['first', 'last']);
+  assert.equal(prevented, 2);
+
+  const opener = { isConnected: true, focus: () => focused.push('opener') };
+  const gear = { isConnected: true, focus: () => focused.push('gear') };
+  assert.equal(restoreModalFocus(opener, gear), opener);
+  opener.isConnected = false;
+  assert.equal(restoreModalFocus(opener, gear), gear);
+  assert.deepEqual(focused.slice(-2), ['opener', 'gear']);
+});
+
+test('a rejected manager stylesheet stops startup and becomes a visible failure', async () => {
+  const events = [];
+  const started = await runUserscriptStartup({
+    missing: [],
+    installRuntime: () => events.push('runtime'),
+    installStyle: async () => { throw new Error('manager refused stylesheet'); },
+    mount: () => events.push('mount'),
+    startContent: () => events.push('content'),
+    fail: (message) => events.push(message),
+  });
+  assert.equal(started, false);
+  assert.deepEqual(events, [
+    'runtime',
+    'FeedIQ cannot start: manager refused stylesheet',
+  ]);
 });
 
 test('the userscript runtime is the only extension source allowed to name the manager API', () => {

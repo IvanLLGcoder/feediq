@@ -14,7 +14,11 @@ export const MAIN_WORLD_FETCH_MSG = 'feediq:main-world-fetch';
 /** Client timers must lose to the background's own per-route timeout. */
 const CLIENT_GRACE_MS = 2000;
 const YT_MIN_SPACING_MS = 2000;
+const YT_CLAIM_PREFIX = 'feediqYtSlotClaim:';
+const YT_CLAIM_TTL_MS = 30000;
 const MAIN_WORLD_ERROR = 'MAIN_WORLD_FETCH';
+const ytClaimOwner = Math.random().toString(36).slice(2, 12);
+let ytClaimSeq = 0;
 
 /** @type {any} */
 let port = null;
@@ -191,18 +195,88 @@ export function onPrefsChanged(cb) {
 /** @param {number} ms */
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-let ytChain = Promise.resolve();
-let lastLocalYtCallAt = 0;
+/** @param {unknown} error @returns {Error & {code:string}} */
+function ytStorageError(error) {
+  const detail = String((error && error.message) || error || 'storage.local unavailable');
+  const failure = /** @type {Error & {code:string}} */ (
+    new Error(`YouTube requests are paused: global spacing storage failed (${detail}).`));
+  failure.name = 'YouTubeSlotUnavailable';
+  failure.code = ERR.UNREACHABLE;
+  reportClientError(failure, 'YouTube network safety');
+  return failure;
+}
 
-/** Per-tab fallback spacing when the background grant is unreachable. */
-function localYtSlot() {
-  const run = ytChain.then(async () => {
-    const wait = lastLocalYtCallAt + YT_MIN_SPACING_MS - Date.now();
+/** @param {any} claim @param {number} now @returns {boolean} */
+function liveClaim(claim, now) {
+  const createdAt = Number(claim && claim.createdAt);
+  return Number.isFinite(createdAt) && createdAt >= 0
+    && createdAt <= now + YT_CLAIM_TTL_MS
+    && now - createdAt <= YT_CLAIM_TTL_MS
+    && Number.isFinite(Number(claim.ticket));
+}
+
+/**
+ * Take a storage-backed cross-tab mutex, then apply the same persisted
+ * timestamp spacing as the background worker. Each contender owns a distinct
+ * key; ticket/order comparison prevents simultaneous storage readers from both
+ * entering the timestamp critical section after a worker restart.
+ * @param {any} [providedStore]
+ * @returns {Promise<number>} persisted grant timestamp
+ */
+export async function persistedYtSlot(providedStore) {
+  const store = providedStore || api()?.storage?.local;
+  if (!store || typeof store.get !== 'function' || typeof store.set !== 'function'
+      || typeof store.remove !== 'function') {
+    throw ytStorageError('storage.local unavailable');
+  }
+  const claimKey = `${YT_CLAIM_PREFIX}${ytClaimOwner}:${++ytClaimSeq}`;
+  try {
+    const claim = { ticket: 0, choosing: true, owner: claimKey, createdAt: Date.now() };
+    await store.set({ [claimKey]: claim });
+    const initial = await store.get(null);
+    const now = Date.now();
+    const tickets = Object.entries(initial || {})
+      .filter(([key, other]) => key.startsWith(YT_CLAIM_PREFIX) && liveClaim(other, now))
+      .map(([, other]) => Number(other.ticket));
+    claim.ticket = Math.max(0, ...tickets) + 1;
+    claim.choosing = false;
+    claim.createdAt = now;
+    await store.set({ [claimKey]: claim });
+
+    for (;;) {
+      const snapshot = await store.get(null);
+      const current = Date.now();
+      const earlier = Object.entries(snapshot || {}).some(([key, other]) => {
+        if (key === claimKey || !key.startsWith(YT_CLAIM_PREFIX) || !liveClaim(other, current)) {
+          return false;
+        }
+        if (other.choosing) return true;
+        const ticket = Number(other.ticket);
+        return ticket < claim.ticket || (ticket === claim.ticket && key < claimKey);
+      });
+      if (!earlier) break;
+      if (current - claim.createdAt >= 5000) {
+        claim.createdAt = current;
+        await store.set({ [claimKey]: claim });
+      }
+      await sleep(25);
+    }
+
+    const stored = await store.get('lastYtCallAt');
+    let previous = Number(stored && stored.lastYtCallAt);
+    const current = Date.now();
+    if (!Number.isFinite(previous) || previous < 0 || previous > current) previous = 0;
+    const wait = previous + YT_MIN_SPACING_MS - current;
     if (wait > 0) await sleep(wait);
-    lastLocalYtCallAt = Date.now();
-  });
-  ytChain = run.then(() => {}, () => {});
-  return run;
+    const at = Date.now();
+    await store.set({ lastYtCallAt: at });
+    return at;
+  } catch (error) {
+    if (error && error.name === 'YouTubeSlotUnavailable') throw error;
+    throw ytStorageError(error);
+  } finally {
+    try { await store.remove(claimKey); } catch { /* stale claims expire */ }
+  }
 }
 
 /** Await a global YouTube call slot from the background. */
@@ -214,7 +288,7 @@ async function awaitYtSlot() {
       if (res && res.ok) return;
     } catch { /* no receiver: worker asleep or extension reloading */ }
   }
-  await localYtSlot();
+  await persistedYtSlot();
 }
 
 /**
