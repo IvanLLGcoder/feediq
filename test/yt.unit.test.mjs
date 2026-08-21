@@ -5,9 +5,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  TranscriptUnavailable, dedupeSegments, paramsFor, parsePanel,
+  TranscriptTimeout, TranscriptUnavailable, authHeaders, createTranscriptQueue,
+  dedupeSegments, fetchTranscript, paramsFor, parsePanel,
 } from '../extension/src/yt/transcript.js';
 import { extractJson, hasCachedContext, invalidateContext } from '../extension/src/yt/context.js';
+import { installClientRuntime } from '../extension/src/runtime/client-runtime.js';
+import { youtubeRequest as extensionYoutubeRequest } from '../extension/src/runtime/extension-runtime.js';
+import { ERR } from '../extension/src/shared/protocol.js';
 
 // Golden vector, copied ONCE from the reference prototype's paramsFor and
 // pasted here as a literal: the reference path is never read at test time.
@@ -92,4 +96,129 @@ test('extractJson survives braces and escapes inside strings', () => {
 test('the context cache starts empty and can be invalidated', () => {
   invalidateContext();
   assert.equal(hasCachedContext(), false);
+});
+
+test('SAPISID auth is independent of cookie order and the 3P hash uses the 3P cookie', async () => {
+  const origin = 'https://www.youtube.com';
+  const ts = 1700000000;
+  const forward = 'SAPISID=primary-cookie; __Secure-3PAPISID=three-p-cookie';
+  const reverse = '__Secure-3PAPISID=three-p-cookie; SAPISID=primary-cookie';
+
+  const singleForward = await authHeaders('single', origin, forward, ts);
+  const singleReverse = await authHeaders('single', origin, reverse, ts);
+  assert.deepEqual(singleForward, singleReverse);
+  assert.deepEqual(singleForward,
+    await authHeaders('single', origin, 'SAPISID=primary-cookie', ts),
+    'the primary cookie wins even when the 3P fallback appears first');
+
+  const dualForward = await authHeaders('dual', origin, forward, ts);
+  const dualReverse = await authHeaders('dual', origin, reverse, ts);
+  assert.deepEqual(dualForward, dualReverse);
+  const hashes = dualForward.Authorization.match(/[0-9a-f]{40}/g);
+  assert.equal(hashes.length, 2);
+  assert.notEqual(hashes[0], hashes[1], 'SAPISID3PHASH must be derived from the 3P cookie');
+});
+
+test('a runtime deadline surfaces as TranscriptTimeout', async () => {
+  const previousDocument = globalThis.document;
+  const previousLocation = globalThis.location;
+  globalThis.document = {
+    cookie: '',
+    scripts: [{ textContent: 'x "INNERTUBE_CONTEXT":{"client":{"clientVersion":"1"}}' }],
+  };
+  globalThis.location = { origin: 'https://www.youtube.com' };
+  invalidateContext();
+  installClientRuntime({
+    capabilities: { mainWorldFetch: false },
+    youtubeRequest: async () => { throw Object.assign(new Error('deadline'), { code: ERR.TIMEOUT }); },
+  });
+  try {
+    await assert.rejects(() => fetchTranscript('dQw4w9WgXcQ'), (error) => {
+      assert.ok(error instanceof TranscriptTimeout);
+      assert.equal(error.code, ERR.TIMEOUT);
+      return true;
+    });
+  } finally {
+    invalidateContext();
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+    if (previousLocation === undefined) delete globalThis.location;
+    else globalThis.location = previousLocation;
+  }
+});
+
+test('transcript auth escalates isolated single -> isolated dual -> MAIN world', async () => {
+  const previousDocument = globalThis.document;
+  const previousLocation = globalThis.location;
+  globalThis.document = {
+    cookie: '',
+    scripts: [{ textContent: 'x "INNERTUBE_CONTEXT":{"client":{"clientVersion":"1"}}' }],
+  };
+  globalThis.location = { origin: 'https://www.youtube.com' };
+  invalidateContext();
+  const calls = [];
+  installClientRuntime({
+    capabilities: { mainWorldFetch: true },
+    youtubeRequest: async (_url, _init, opts) => {
+      calls.push(opts);
+      if (calls.length < 3) return { ok: false, status: 401, text: 'denied' };
+      return {
+        ok: true,
+        status: 200,
+        text: JSON.stringify({ x: { transcriptSegmentViewModel: { timestamp: '0:00', simpleText: 'ok' } } }),
+      };
+    },
+  });
+  try {
+    const transcript = await fetchTranscript('dQw4w9WgXcQ');
+    assert.equal(transcript.text, 'ok');
+    assert.deepEqual(calls.map((opts) => opts.mainWorld), [false, false, true]);
+  } finally {
+    invalidateContext();
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+    if (previousLocation === undefined) delete globalThis.location;
+    else globalThis.location = previousLocation;
+  }
+});
+
+test('a stalled YouTube fetch times out and the transcript queue advances', async () => {
+  const previousChrome = globalThis.chrome;
+  const previousBrowser = globalThis.browser;
+  const previousFetch = globalThis.fetch;
+  let fetches = 0;
+  globalThis.chrome = { runtime: { sendMessage: async () => ({ ok: true }) } };
+  delete globalThis.browser;
+  globalThis.fetch = async (_url, init) => {
+    fetches += 1;
+    if (fetches === 1) {
+      return new Promise((_resolve, reject) => {
+        init.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')),
+          { once: true });
+      });
+    }
+    return { ok: true, status: 200, text: async () => 'second completed' };
+  };
+  const queued = createTranscriptQueue((id) => extensionYoutubeRequest(
+    `https://www.youtube.com/${id}`,
+    { method: 'POST', headers: {}, body: '{}' },
+    { timeoutMs: 15 },
+  ));
+  try {
+    const stalled = queued('first');
+    const later = queued('second');
+    await assert.rejects(() => stalled, (error) => {
+      assert.equal(error.name, 'YouTubeRequestTimeout');
+      assert.equal(error.code, ERR.TIMEOUT);
+      return true;
+    });
+    assert.equal((await later).text, 'second completed');
+    assert.equal(fetches, 2);
+  } finally {
+    if (previousChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = previousChrome;
+    if (previousBrowser === undefined) delete globalThis.browser;
+    else globalThis.browser = previousBrowser;
+    globalThis.fetch = previousFetch;
+  }
 });

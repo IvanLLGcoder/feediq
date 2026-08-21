@@ -231,6 +231,45 @@ test('a port disconnect mid-request surfaces as ERR.INTERRUPTED', async () => {
   });
 });
 
+test("an old port's delayed disconnect cannot reject a new port generation", async () => {
+  extension.disconnectBridge();
+  const originalConnect = runtime.api.runtime.connect;
+  const ports = [];
+  runtime.api.runtime.connect = () => {
+    const messageListeners = [];
+    const disconnectListeners = [];
+    const index = ports.length;
+    const fake = {
+      sent: null,
+      onMessage: { addListener: (fn) => messageListeners.push(fn) },
+      onDisconnect: { addListener: (fn) => disconnectListeners.push(fn) },
+      postMessage(frame) {
+        if (index === 0) throw new Error('stale port write');
+        this.sent = frame;
+      },
+      reply(frame) { for (const fn of messageListeners) fn(frame); },
+      disconnectLate() { for (const fn of disconnectListeners) fn(); },
+      disconnect() { this.disconnectLate(); },
+    };
+    ports.push(fake);
+    return fake;
+  };
+  try {
+    await assert.rejects(() => client.bridgePost(ROUTES.GRADES, { ids: [] }), (error) => {
+      assert.equal(error.code, ERR.INTERRUPTED);
+      return true;
+    });
+    const healthy = client.bridgePost(ROUTES.GRADES, { ids: [] });
+    assert.equal(ports.length, 2);
+    ports[0].disconnectLate();
+    ports[1].reply({ id: ports[1].sent.id, ok: true, data: { grades: {} } });
+    assert.deepEqual(await healthy, { grades: {} });
+  } finally {
+    extension.disconnectBridge();
+    runtime.api.runtime.connect = originalConnect;
+  }
+});
+
 test('one-shot messages answer through sendResponse, never a returned promise', async () => {
   await withWiring({}, async () => {
     assert.deepEqual(await background.handleMessage(MSG.BG_PING, OPTIONS_SENDER), { ok: true });

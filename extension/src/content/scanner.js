@@ -27,6 +27,46 @@ export const SIDEBAR_CONTAINER_SELECTOR =
 /** Related-column tiles: modern lockup view models + legacy compact tiles. */
 export const SIDEBAR_TILE_SELECTOR = 'yt-lockup-view-model, ytd-compact-video-renderer';
 
+/** Attribute-only Polymer recycling must wake the existing 700 ms throttle. */
+export const SCAN_MUTATION_OPTIONS = Object.freeze({
+  childList: true,
+  subtree: true,
+  attributes: true,
+  attributeFilter: ['href', 'title', 'aria-label', 'overlay-style'],
+});
+
+/**
+ * Invalidate the tile binding touched by a relevant attribute rewrite, then
+ * invoke the caller's throttled scheduler once for the whole mutation batch.
+ * @param {MutationRecord[]} records
+ * @param {() => void} schedule
+ * @returns {boolean} whether a scan was requested
+ */
+export function handleScanMutations(records, schedule) {
+  let relevant = false;
+  for (const record of records || []) {
+    if (record && record.type === 'childList') {
+      relevant = true;
+      continue;
+    }
+    if (!record || record.type !== 'attributes') continue;
+    const target = record.target;
+    const tile = target && typeof target.closest === 'function'
+      ? target.closest(TILE_SELECTOR)
+      : null;
+    if (!tile) continue;
+    // Revalidation needs the OLD marker to detect href/live rebinding. A title
+    // rewrite for the same id is metadata-only, so clear the marker to make
+    // the normal scan refresh the record's title/channel fields.
+    if (record.attributeName === 'title' && tile.dataset.fiqSeen === tileBinding(tile)) {
+      delete tile.dataset.fiqSeen;
+    }
+    relevant = true;
+  }
+  if (relevant) schedule();
+  return relevant;
+}
+
 const SHORTS_LINK_SELECTOR = 'a[href*="/shorts/"]';
 const DURATION_SELECTOR =
   'ytd-thumbnail-overlay-time-status-renderer, [class*="time-status"], [class*="badge-shape"]';
