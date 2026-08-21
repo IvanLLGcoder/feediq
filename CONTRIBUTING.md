@@ -52,6 +52,8 @@ nothing.
 ```sh
 npm test                                      # everything
 node --test test/bridge.unit.test.mjs         # one file
+node tools/build.mjs --target=all
+npm run e2e                                   # opt-in, headless real-browser checks
 ```
 
 The suite is hermetic by construction: `FEEDIQ_OFFLINE=1` makes any outbound
@@ -59,6 +61,21 @@ request or provider spawn a failure rather than a slow test, and the CLI
 providers are replaced by fixtures under `test/fixtures/`. If a test of yours
 needs the network, it is not a test — it is a manual check, and it belongs in a
 comment on the PR instead.
+
+The end-to-end harness is separate from `npm test`. It starts a real bridge on
+an ephemeral port with temporary data, serves local YouTube-shaped fixtures,
+and runs the built userscript and Chrome extension in headless Chromium. It
+uses `playwright-core` only when available; otherwise it prints one skip line
+and exits successfully. Install it without changing this package, then install
+its Chromium build:
+
+```sh
+npm install --no-save --package-lock=false playwright-core
+npx playwright-core install chromium
+```
+
+Alternatively, point `NODE_PATH` at a directory that already contains
+`playwright-core` and a cached Chromium build.
 
 `test/repo.hygiene.test.mjs` enforces the structural rules (no `innerHTML` in
 client code, no absolute personal paths, the port pinned in every file that

@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FeedIQ fixture feed - YouTube</title>
+  <script>
+    globalThis.ytcfg = { data_: { INNERTUBE_CONTEXT: { client: {
+      clientName: "WEB", clientVersion: "2.20260821.00.00", visitorData: "e2e-visitor"
+    } } } };
+  </script>
+  <script>
+    globalThis.__fixtureBootstrap = {"INNERTUBE_CONTEXT":{"client":{"clientName":"WEB","clientVersion":"2.20260821.00.00","visitorData":"e2e-visitor"}}};
+  </script>
+  <style>
+    body { margin: 24px; font: 14px Arial, sans-serif; color: #111; background: #fff; }
+    main { display: grid; grid-template-columns: repeat(3, 260px); gap: 18px; }
+    ytd-rich-item-renderer { display: block; min-height: 190px; }
+    ytd-thumbnail { display: block; width: 260px; height: 146px; background: #d9e3f0; }
+    a { color: inherit; text-decoration: none; }
+    h3 { margin: 8px 0 4px; font-size: 15px; }
+  </style>
+</head>
+<body>
+  <main id="contents" aria-label="fixture home feed">
+    <ytd-rich-item-renderer data-fixture-kind="gradeable" data-video-id="E2EVID00001">
+      <ytd-thumbnail>
+        <a href="/watch?v=E2EVID00001" aria-label="Measured experiment"></a>
+        <ytd-thumbnail-overlay-time-status-renderer>12:34</ytd-thumbnail-overlay-time-status-renderer>
+      </ytd-thumbnail>
+      <a id="video-title" href="/watch?v=E2EVID00001" title="Measured experiment">Measured experiment</a>
+      <ytd-channel-name><a>Fixture Lab</a></ytd-channel-name>
+    </ytd-rich-item-renderer>
+
+    <ytd-rich-item-renderer data-fixture-kind="gradeable" data-video-id="E2EVID00002">
+      <a class="content-image" href="/watch?v=E2EVID00002">
+        <span class="time-status">8:05</span>
+      </a>
+      <h3>Deep mechanism explained</h3>
+      <yt-content-metadata-view-model><a>Mechanism Channel</a></yt-content-metadata-view-model>
+    </ytd-rich-item-renderer>
+
+    <ytd-rich-item-renderer data-fixture-kind="gradeable" data-video-id="E2EVID00003">
+      <a href="/watch?v=E2EVID00003" title="Original field report">
+        <span class="badge-shape">1:02:03</span>
+      </a>
+      <span class="metadata-text">Field Notes</span>
+    </ytd-rich-item-renderer>
+
+    <ytd-rich-item-renderer data-fixture-kind="shorts" data-video-id="E2ESHORT001">
+      <a class="content-image" href="/shorts/E2ESHORT001"></a>
+      <a id="video-title" href="/shorts/E2ESHORT001">Fixture Short</a>
+      <ytd-channel-name><a>Short Channel</a></ytd-channel-name>
+    </ytd-rich-item-renderer>
+
+    <ytd-rich-item-renderer data-fixture-kind="live" data-video-id="E2ELIVE0001">
+      <ytd-thumbnail>
+        <a href="/watch?v=E2ELIVE0001"></a>
+        <ytd-thumbnail-overlay-time-status-renderer overlay-style="LIVE">LIVE</ytd-thumbnail-overlay-time-status-renderer>
+        <span class="badge-shape">LIVE</span>
+      </ytd-thumbnail>
+      <a id="video-title" href="/watch?v=E2ELIVE0001">Fixture livestream</a>
+      <ytd-channel-name><a>Live Channel</a></ytd-channel-name>
+    </ytd-rich-item-renderer>
+  </main>
+</body>
+</html>

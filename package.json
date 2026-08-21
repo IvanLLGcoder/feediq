@@ -13,6 +13,7 @@
     "build:userscript": "node tools/build.mjs --target=userscript",
     "icons": "node tools/gen-icons.mjs",
     "test": "FEEDIQ_OFFLINE=1 FEEDIQ_TEST=1 node --test \"test/**/*.test.mjs\"",
+    "e2e": "node test/e2e/run.mjs",
     "bridge": "node bridge/server.js --data-dir ./data --port 8490",
     "bridge:install": "node bridge/install/install.mjs",
     "bridge:uninstall": "node bridge/install/uninstall.mjs"
