@@ -333,7 +333,7 @@ test('a malformed combined settings patch changes neither endpoint nor credentia
 test('settings rolls key changes back when the database commit fails', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'feediq-settings-rollback-'));
   const keys = createKeyStore(dir);
-  const original = 'sk-ant-EXAMPLE-ORIGINAL-KEY';
+  const original = 'sk-ant-EXAMPLE-ONE';
   try {
     keys.set('anthropic', original, 'https://api.anthropic.com');
     const settings = createSettings({
@@ -346,7 +346,7 @@ test('settings rolls key changes back when the database commit fails', () => {
     });
     assert.throws(() => settings.patch({
       baseUrls: { anthropic: 'https://gateway.example.com' },
-      keys: { anthropic: 'sk-ant-EXAMPLE-REPLACEMENT-KEY' },
+      keys: { anthropic: 'sk-ant-EXAMPLE-TWO' },
     }), /database write failed/);
     assert.equal(settings.baseUrlFor('anthropic'), 'https://api.anthropic.com');
     assert.equal(keys.get('anthropic', 'https://api.anthropic.com'), original);
