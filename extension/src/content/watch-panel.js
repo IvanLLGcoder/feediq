@@ -349,6 +349,7 @@ export function createWatchPanel(deps) {
   /** Four 1-10 rows pre-filled from `userScores` + the optional comment box. */
   function renderRating(rec) {
     const id = st.id;
+    const displayedGrade = rec.grade;
     st.rateEl.textContent = '';
     const note = document.createElement('span');
 
@@ -373,7 +374,7 @@ export function createWatchPanel(deps) {
         const us = (deps.getRecord(id) || {}).userScores || {};
         const axis = AXES.map((ax) => ax.key).find((key) => us[key] != null);
         if (!axis) return; // no rated axis yet: the first score click carries it
-        submitRating(id, { [axis]: us[axis] }, text).then(
+        submitRating(id, { [axis]: us[axis] }, text, displayedGrade).then(
           () => { if (st && st.id === id) showSaved(); },
           (err) => {
             if (!st || st.id !== id) return;
@@ -387,7 +388,7 @@ export function createWatchPanel(deps) {
     const rows = buildRatingRows(rec.userScores, (axis, n) => {
       note.className = '';
       note.textContent = '';
-      submitRating(id, { [axis]: n }, comment.value()).then(
+      submitRating(id, { [axis]: n }, comment.value(), displayedGrade).then(
         (res) => {
           if (!st || st.id !== id) return;
           const next = (res && res.userScores) || { ...((deps.getRecord(id) || {}).userScores || {}), [axis]: n };

@@ -190,6 +190,11 @@ export function hasUserScores(userScores) {
   return !!userScores && AXES.some((ax) => userScores[ax.key] != null);
 }
 
+/** @param {?object} userScores @returns {boolean} */
+export function hasCompleteUserScores(userScores) {
+  return !!userScores && AXES.every((ax) => userScores[ax.key] != null);
+}
+
 /**
  * Display composite: user-rated axes overlay the model's before averaging.
  * Display-side only — the bridge never stores this.
@@ -267,16 +272,17 @@ export function chipView(rec, prefs) {
     case 'done': {
       const grade = rec.grade;
       const user = hasUserScores(rec.userScores);
+      const fullyRated = hasCompleteUserScores(rec.userScores);
       const iq = user ? overlayComposite(grade, rec.userScores) : modelComposite(grade);
       if (iq == null) return { ...base, state: 'error', text: '!' };
       const band = bandFor(iq, prefs);
       // Below the bar: a bare ✗, and never the 🔊 sticker. But the ✗ is an
       // assertion, so the model has to have earned it: a low score the model
       // itself was unsure of is shown as an ordinary number in a neutral chip
-      // instead. A score the viewer overlaid is their own call and always
-      // stands.
+      // instead. Only a complete four-axis viewer rating replaces all of the
+      // uncertain model evidence and may bypass that gate.
       if (band === 'low') {
-        if (user || gradeConfidence(grade) >= CONFIDENCE_FLOOR) {
+        if (fullyRated || gradeConfidence(grade) >= CONFIDENCE_FLOOR) {
           return { ...base, state: 'low', text: '✗', user };
         }
         return { ...base, state: 'unsure', text: String(Math.round(iq)), user };
@@ -395,6 +401,7 @@ export function paintChips(id, rec, prefs, chipsById) {
     }
     paintChip(chip, rec, prefs);
   }
+  if (set.size === 0) chipsById.delete(id);
 }
 
 /**
@@ -407,7 +414,10 @@ export function paintChips(id, rec, prefs, chipsById) {
  */
 export function detachChip(tile, chip, id, chipsById) {
   const set = id ? chipsById.get(id) : null;
-  if (set) set.delete(chip);
+  if (set) {
+    set.delete(chip);
+    if (set.size === 0) chipsById.delete(id);
+  }
   const wrap = chip.closest('.fiq-wrap') || chip;
   // Read the host before detaching: `remove()` clears parentElement.
   const host = wrap.parentElement;

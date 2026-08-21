@@ -182,7 +182,6 @@ test('the merged manifests match the pinned skeleton', () => {
   for (const manifest of [chrome, firefox]) {
     assert.equal(manifest.manifest_version, 3);
     assert.equal(manifest.name, 'FeedIQ');
-    assert.deepEqual(manifest.permissions, ['storage', 'clipboardWrite', 'scripting']);
     assert.equal(manifest.options_ui.page, 'options/options.html');
     assert.equal(manifest.options_ui.open_in_tab, true);
     assert.equal(manifest.action.default_popup, 'popup/popup.html');
@@ -195,6 +194,7 @@ test('the merged manifests match the pinned skeleton', () => {
     assert.equal(script.all_frames, false);
   }
 
+  assert.deepEqual(chrome.permissions, ['storage', 'clipboardWrite']);
   assert.equal(chrome.background.service_worker, 'background/main.js');
   assert.ok(chrome.host_permissions.includes('*://www.youtube.com/*'));
   assert.ok(chrome.host_permissions.includes('http://127.0.0.1/*'));
@@ -202,6 +202,7 @@ test('the merged manifests match the pinned skeleton', () => {
     'the fixed "key" that pins the Chrome extension id is missing');
   assert.equal(chrome.background.scripts, undefined);
 
+  assert.deepEqual(firefox.permissions, ['storage', 'clipboardWrite', 'scripting']);
   assert.deepEqual(firefox.background.scripts, ['background/main.js']);
   assert.equal(firefox.background.service_worker, undefined);
   assert.deepEqual(firefox.optional_host_permissions, ['http://127.0.0.1/*']);
