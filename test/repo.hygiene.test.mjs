@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import {
   BANNED_CLI_FLAGS, BANNED_HTML_SINKS, PERSONAL_PATH_RE, RETIRED_AXIS_NAMES,
 } from './helpers/banned.mjs';
-import { deepMerge, manifestPaths, parseArgs } from '../tools/build.mjs';
+import { mainWorldFor,deepMerge, manifestPaths, parseArgs } from '../tools/build.mjs';
 import { DEFAULT_BRIDGE_PORT } from '../extension/src/shared/constants.js';
 import { PINNED_CHROME_ORIGIN } from '../bridge/lib/security.js';
 
@@ -306,4 +306,12 @@ test('content scripts never fetch the bridge themselves', () => {
     assert.equal(/127\.0\.0\.1|localhost/.test(file.text), false,
       `${file.rel} addresses the bridge directly — all bridge HTTP goes through the background`);
   }
+});
+
+test('the MAIN-world fallback is compiled into Firefox and not into Chrome', () => {
+  // It is Firefox's only recovery when the isolated world is refused; shipping
+  // it off by default made the documented path unreachable for real users.
+  assert.equal(mainWorldFor('firefox', false), true);
+  assert.equal(mainWorldFor('chrome', false), false);
+  assert.equal(mainWorldFor('chrome', true), true);
 });

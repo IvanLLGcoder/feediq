@@ -196,6 +196,21 @@ export function manifestPaths(manifest) {
 // ---------------------------------------------------------------------------
 
 /**
+ * Is the MAIN-world InnerTube fallback compiled into this target?
+ *
+ * Firefox needs it: its isolated world does not reliably carry the credentials
+ * the endpoint demands, and the client only reaches for the fallback after the
+ * isolated single-auth and dual-auth attempts have both been rejected. Chrome
+ * has never needed it, so it stays out of that build unless asked for.
+ * @param {string} target
+ * @param {boolean} forced value of --main-world-fetch / FIQ_MAIN_WORLD_FETCH
+ * @returns {boolean}
+ */
+export function mainWorldFor(target, forced) {
+  return target === 'firefox' || forced === true;
+}
+
+/**
  * @param {string} target 'chrome' | 'firefox'
  * @param {{zip: boolean, dev: boolean, mainWorldFetch: boolean}} opts
  * @returns {Promise<{outDir: string, zipPath: string|null, version: string}>}
@@ -207,6 +222,7 @@ export async function buildTarget(target, opts) {
     throw new Error('extension/manifest.base.json version must match package.json');
   }
   const overlay = readJSON(path.join(ROOT, 'extension', `manifest.${target}.json`));
+  const mainWorld = mainWorldFor(target, opts.mainWorldFetch);
   const manifest = deepMerge(base, overlay);
   const version = String(pkg.version);
   manifest.version = version;
@@ -242,9 +258,15 @@ export async function buildTarget(target, opts) {
     define: {
       FIQ_TARGET: JSON.stringify(target),
       'globalThis.FIQ_TARGET': JSON.stringify(target),
-      // SPEC: Firefox MAIN-world fetch fallback is a build flag, off by default.
-      FIQ_MAIN_WORLD_FETCH: JSON.stringify(opts.mainWorldFetch),
-      'globalThis.FIQ_MAIN_WORLD_FETCH': JSON.stringify(opts.mainWorldFetch),
+      // The MAIN-world fetch fallback is a real Firefox requirement, not a
+      // debug switch: Firefox's isolated world does not always carry the
+      // credentials the InnerTube endpoint demands, and the client only reaches
+      // for it after the isolated single-auth and dual-auth attempts have both
+      // been rejected. Shipping it off by default meant the documented recovery
+      // path could never run for an actual Firefox user. `--main-world-fetch`
+      // (or FIQ_MAIN_WORLD_FETCH=1) still forces it on for the other targets.
+      FIQ_MAIN_WORLD_FETCH: JSON.stringify(mainWorld),
+      'globalThis.FIQ_MAIN_WORLD_FETCH': JSON.stringify(mainWorld),
     },
   });
 

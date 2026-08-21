@@ -110,7 +110,8 @@ export function scoresLine(grade, userScores) {
  *   retryGrade: (id: string) => void,
  *   fetchTranscriptQueued: (id: string) => Promise<?string>,
  *   rememberTranscript: (id: string, text: string) => void,
- *   onUserScores: (id: string, userScores: ?object) => void
+ *   onUserScores: (id: string, userScores: ?object) => void,
+ *   post?: (route: string, body: object, opts: object) => Promise<any>
  * }} deps
  * @returns {{sync: () => void, mount: () => void, teardown: () => void,
  *            currentId: () => ?string, applyRecord: (id: string, rec: object) => void}}
@@ -421,6 +422,30 @@ export function createWatchPanel(deps) {
       return;
     }
     st.factEl.appendChild(factButton());
+    restoreCachedFactcheck(rec);
+  }
+
+  /**
+   * Ask the bridge whether it already holds a fact-check for this video. The
+   * in-memory record only survives the tab, and a result that cost a minute of
+   * live web search should not have to be paid for twice because the browser
+   * restarted. `cacheOnly` guarantees this can never start a model run.
+   * @param {?object} rec
+   */
+  function restoreCachedFactcheck(rec) {
+    const id = st && st.id;
+    if (!id) return;
+    const post = deps.post || bridgePost;
+    post(ROUTES.FACTCHECK, { videoId: id, cacheOnly: true }, { timeoutMs: TIMEOUTS.grades })
+      .then((res) => {
+        if (!res || res.cached !== true || res.trust == null) return;
+        if (!st || st.id !== id) return;
+        const record = rec || deps.getRecord(id);
+        if (record) record.factcheck = res;
+        st.factEl.textContent = '';
+        renderFactCheck(st.factEl, res);
+      })
+      .catch(() => { /* the button is already there; nothing to recover */ });
   }
 
   /** @returns {HTMLButtonElement} */

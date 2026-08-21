@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 
 import { Element, makeChip, makeTile } from './helpers/mini-dom.mjs';
 import {
+  gradeConfidence,
   CAPS, HOST_POSITION_ATTR, bandFor, chipView, cleanText, clampScore, hasLiveConsumer,
   hasUserScores, isLiveTile, liveChipId, modelComposite, normalizeGrade, overlayComposite,
   releaseHostPosition, round1, tileVideoId, videoIdFromHref,
@@ -142,7 +143,11 @@ test('a below-the-bar chip is a bare cross and never carries the audio sticker',
   const prefs = { threshold: 5, goodScore: 6.5 };
   const low = chipView({
     status: 'done',
-    grade: { iq: 3.2, insight: 3, depth: 3, craft: 3, novelty: 4, listenable: true },
+    grade: {
+      iq: 3.2, insight: 3, depth: 3, craft: 3, novelty: 4, listenable: true,
+      // The cross is an assertion, so it needs a grade the model stood behind.
+      confidence: 0.9,
+    },
   }, prefs);
   assert.equal(low.state, 'low');
   assert.equal(low.text, '✗');
@@ -562,4 +567,31 @@ test('a fact-check that outlives the service worker is re-asked, not reported fa
     post: async () => { awayCalls += 1; throw interrupted(); },
   }), /disconnected/);
   assert.equal(awayCalls, 1);
+});
+
+test('a low grade the model could not support is shown, not asserted', () => {
+  const prefs = { threshold: 5, goodScore: 6.5 };
+  const low = { iq: 3, insight: 3, depth: 3, craft: 3, novelty: 3 };
+
+  // Confident and low: the ✗ is earned.
+  assert.equal(chipView({ status: 'done', grade: { ...low, confidence: 0.9 } }, prefs).text, '✗');
+
+  // Unsure and low: an ordinary number in a neutral chip, never the ✗.
+  const unsure = chipView({ status: 'done', grade: { ...low, confidence: 0.2 } }, prefs);
+  assert.equal(unsure.state, 'unsure');
+  assert.equal(unsure.text, '3');
+
+  // A missing confidence is neutral, not certainty — old rows predate the field.
+  assert.equal(chipView({ status: 'done', grade: low }, prefs).state, 'unsure');
+
+  // The viewer's own rating is their call and always stands.
+  const rated = chipView(
+    { status: 'done', grade: { ...low, confidence: 0.1 }, userScores: { insight: 2 } },
+    prefs,
+  );
+  assert.equal(rated.text, '✗');
+
+  assert.equal(gradeConfidence({ confidence: 5 }), 1);
+  assert.equal(gradeConfidence({ confidence: -1 }), 0);
+  assert.equal(gradeConfidence(null), 0.5);
 });

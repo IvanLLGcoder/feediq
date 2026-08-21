@@ -141,6 +141,30 @@ export function bandFor(iq, { threshold = 5, goodScore = 6.5 } = {}) {
   return n >= goodScore ? 'high' : 'mid';
 }
 
+/**
+ * Below this, the model told us the transcript did not really support its
+ * judgement — missing captions, a heavily sampled long video, one that is
+ * mostly non-verbal. A grade that weak may still be shown, but it may not be
+ * turned into the flat assertion "this is below your bar".
+ */
+export const CONFIDENCE_FLOOR = 0.6;
+
+/**
+ * The model's own confidence in a grade, 0..1. Absent or unusable means a
+ * neutral 0.5 — old rows predate the field, and a missing value must never
+ * read as certainty.
+ * @param {?object} grade
+ * @returns {number}
+ */
+export function gradeConfidence(grade) {
+  const raw = grade == null ? null : grade.confidence;
+  // Deliberately strict: only a real number counts. `Number(null)` is 0, which
+  // is finite, and reading a missing field as "no confidence at all" would be
+  // exactly as wrong as reading it as certainty.
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0.5;
+  return Math.min(1, Math.max(0, raw));
+}
+
 /** @param {number} x @returns {number} one decimal */
 export function round1(x) {
   return Math.round(x * 10) / 10;
@@ -246,8 +270,17 @@ export function chipView(rec, prefs) {
       const iq = user ? overlayComposite(grade, rec.userScores) : modelComposite(grade);
       if (iq == null) return { ...base, state: 'error', text: '!' };
       const band = bandFor(iq, prefs);
-      // below the bar: a bare ✗, and never the 🔊 sticker
-      if (band === 'low') return { ...base, state: 'low', text: '✗', user };
+      // Below the bar: a bare ✗, and never the 🔊 sticker. But the ✗ is an
+      // assertion, so the model has to have earned it: a low score the model
+      // itself was unsure of is shown as an ordinary number in a neutral chip
+      // instead. A score the viewer overlaid is their own call and always
+      // stands.
+      if (band === 'low') {
+        if (user || gradeConfidence(grade) >= CONFIDENCE_FLOOR) {
+          return { ...base, state: 'low', text: '✗', user };
+        }
+        return { ...base, state: 'unsure', text: String(Math.round(iq)), user };
+      }
       return {
         ...base,
         state: band,

@@ -841,6 +841,39 @@ test('fact-check runs on a CLI provider, caches, and 409s on an HTTP provider', 
   });
 });
 
+test('a cache-only fact-check answers without ever spending a model call', async () => {
+  await withBridge({ provider: 'claude' }, async (bridge) => {
+    await bridge.post('/grade', {
+      videoId: 'TESTfactRO1', title: 'Checkable', transcript: { text: TRANSCRIPT },
+    });
+
+    // Nothing stored yet: an honest "no", and no provider run.
+    const miss = await bridge.post('/factcheck', { videoId: 'TESTfactRO1', cacheOnly: true });
+    assert.equal(miss.status, 200);
+    assert.equal(miss.json.cached, false);
+    assert.equal(miss.json.trust, undefined);
+    assert.equal(bridge.fake.invocationsOf('factcheck').length, 0);
+
+    await bridge.post('/factcheck', { videoId: 'TESTfactRO1' });
+    assert.equal(bridge.fake.invocationsOf('factcheck').length, 1);
+
+    // Now it is stored: the same call returns it, still without a model run.
+    // This is what lets a watch panel show a result the browser has forgotten.
+    const hit = await bridge.post('/factcheck', { videoId: 'TESTfactRO1', cacheOnly: true });
+    assert.equal(hit.json.cached, true);
+    assert.equal(hit.json.trust, 8);
+    assert.equal(bridge.fake.invocationsOf('factcheck').length, 1);
+
+    // A stored result stays readable after switching to a provider that could
+    // not produce a new one — the 409 guards spending, not reading.
+    assert.equal((await bridge.post('/settings', { provider: 'anthropic' })).status, 200);
+    const afterSwitch = await bridge.post('/factcheck', { videoId: 'TESTfactRO1', cacheOnly: true });
+    assert.equal(afterSwitch.status, 200);
+    assert.equal(afterSwitch.json.cached, true);
+    assert.equal(bridge.fake.invocationsOf('factcheck').length, 1);
+  });
+});
+
 test('a stale fact-check version is a cache miss and is refreshed lazily', async () => {
   await withBridge({ provider: 'claude' }, async (bridge) => {
     await bridge.post('/grade', {

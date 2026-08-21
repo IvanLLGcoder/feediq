@@ -666,6 +666,15 @@ export async function start(options = {}) {
         const deadline = Date.now() + FACTCHECK_REQUEST_BUDGET_MS;
         const body = await readBody(req);
         requireVideoId(body.videoId);
+        // A watch panel opening asks "is there one already?" — it must never
+        // start a model run, and it must answer the same whether the browser
+        // was restarted or not. Answered before the provider check, because a
+        // stored result stays readable after you switch to a provider that
+        // cannot produce new ones.
+        if (body.cacheOnly === true) {
+          const stored = factcheckPayload(store.getFactcheck(body.videoId));
+          return send(res, 200, stored || { cached: false }, origin);
+        }
         if (!settings.isCliProvider())
           return send(res, 409, {
             error: 'fact-check needs a CLI provider (Codex or Claude Code)',

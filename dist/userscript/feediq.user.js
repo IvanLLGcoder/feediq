@@ -108,6 +108,11 @@ html[data-fiq-active][data-fiq-theme="dark"] {
 .fiq-chip[data-fiq-state="low"] { background: rgba(190, 32, 32, .92); }
 .fiq-chip[data-fiq-state="mid"] { background: rgba(202, 138, 18, .92); }
 .fiq-chip[data-fiq-state="high"] { background: rgba(20, 138, 58, .92); }
+/* A low score the model could not support: neutral, not an accusation. */
+.fiq-chip[data-fiq-state="unsure"] {
+  background: rgba(95, 95, 95, .85);
+  border: 1px dashed rgba(255, 255, 255, .55);
+}
 .fiq-chip[data-fiq-state="nocap"],
 .fiq-chip[data-fiq-state="error"] { background: rgba(95, 95, 95, .85); }
 .fiq-chip[data-fiq-user="1"] { outline: 2px solid #fff; }
@@ -378,6 +383,33 @@ html[data-fiq-active][data-fiq-theme="dark"] {
   font: 1.3rem/1.35 "Roboto", "Arial", sans-serif;
 }
 
+/* ---------- bridge offline ---------- */
+
+.fiq-offline-notice {
+  position: fixed;
+  z-index: 1000000;
+  left: 50%;
+  top: 16px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(560px, calc(100vw - 32px));
+  box-sizing: border-box;
+  padding: 10px 14px;
+  border: 1px solid var(--fiq-border, rgba(0, 0, 0, .16));
+  border-radius: 12px;
+  background: var(--fiq-surface, #fff);
+  color: var(--fiq-text, #0f0f0f);
+  box-shadow: var(--fiq-shadow, 0 4px 18px rgba(0, 0, 0, .2));
+  font: 1.3rem/1.4 "Roboto", "Arial", sans-serif;
+}
+
+.fiq-offline-notice .fiq-btn {
+  flex: none;
+  margin: 0;
+}
+
 /* ---------- Shorts / live hiding (opt-in via prefs) ---------- */
 
 html[data-fiq-hide-shorts] ytd-rich-item-renderer:has(a[href^="/shorts/"]),
@@ -426,6 +458,9 @@ html[data-fiq-hide-shorts] .fiq-hidden {
   }
   function youtubeRequest(url, init, opts) {
     return getClientRuntime().youtubeRequest(url, init, opts);
+  }
+  function openSettings() {
+    return getClientRuntime().openSettings();
   }
   function copyText(text) {
     return getClientRuntime().copyText(text);
@@ -589,24 +624,49 @@ html[data-fiq-hide-shorts] .fiq-hidden {
   var PANEL_ID = "PAmodern_transcript_view";
   var VIDEO_ID_RE = /^[\w-]{11}$/;
   var TranscriptUnavailable = class extends Error {
-    /** @param {string} message @param {{cause?:unknown, status?:number}} [info] */
+    /** @param {string} message @param {{cause?:unknown, status?:number, kind?:string}} [info] */
     constructor(message, info = {}) {
       super(message);
       this.name = "TranscriptUnavailable";
       if (info.cause !== void 0) this.cause = info.cause;
       if (info.status !== void 0) this.status = info.status;
+      if (info.kind !== void 0) this.kind = info.kind;
+    }
+  };
+  var TranscriptTimeout = class extends TranscriptUnavailable {
+    /** @param {number} timeoutMs @param {{cause?:unknown}} [info] */
+    constructor(timeoutMs, info = {}) {
+      super(`transcript request timed out after ${timeoutMs}ms`, {
+        ...info,
+        kind: "timeout"
+      });
+      this.name = "TranscriptTimeout";
+      this.code = ERR.TIMEOUT;
+      this.timeoutMs = timeoutMs;
     }
   };
   async function sha1hex(str) {
     const d = await crypto.subtle.digest("SHA-1", new TextEncoder().encode(str));
     return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
   }
-  async function authHeaders(variant, origin) {
-    const m = document.cookie.match(/(?:^|;\s*)(?:SAPISID|__Secure-3PAPISID)=([^;]+)/);
-    if (!m) return {};
-    const ts = Math.floor(Date.now() / 1e3);
-    const hex = await sha1hex(`${ts} ${m[1]} ${origin}`);
-    const auth = variant === "dual" ? `SAPISIDHASH ${ts}_${hex}_u SAPISID3PHASH ${ts}_${hex}_u` : `SAPISIDHASH ${ts}_${hex}`;
+  async function authHeaders(variant, origin, cookieText = document.cookie, ts = Math.floor(Date.now() / 1e3)) {
+    const cookie = (name) => {
+      const prefix = `${name}=`;
+      for (const part of String(cookieText || "").split(";")) {
+        const trimmed = part.trim();
+        if (trimmed.startsWith(prefix)) return trimmed.slice(prefix.length);
+      }
+      return null;
+    };
+    const threeP = cookie("__Secure-3PAPISID");
+    const primary = cookie("SAPISID") || threeP;
+    if (!primary) return {};
+    const primaryHex = await sha1hex(`${ts} ${primary} ${origin}`);
+    let auth = `SAPISIDHASH ${ts}_${primaryHex}${variant === "dual" ? "_u" : ""}`;
+    if (variant === "dual" && threeP) {
+      const threePHex = await sha1hex(`${ts} ${threeP} ${origin}`);
+      auth += ` SAPISID3PHASH ${ts}_${threePHex}_u`;
+    }
     return { Authorization: auth, "X-Goog-AuthUser": "0" };
   }
   var authVariant = (
@@ -614,7 +674,9 @@ html[data-fiq-hide-shorts] .fiq-hidden {
     "single"
   );
   function paramsFor(videoId) {
-    if (!VIDEO_ID_RE.test(videoId)) throw new TranscriptUnavailable(`bad video id: ${videoId}`);
+    if (!VIDEO_ID_RE.test(videoId)) {
+      throw new TranscriptUnavailable(`bad video id: ${videoId}`, { kind: "invalid" });
+    }
     const bytes = "\xAA	\n\v" + videoId + "";
     return btoa(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   }
@@ -690,11 +752,20 @@ html[data-fiq-hide-shorts] .fiq-hidden {
       return await youtubeRequest(
         req.url,
         { method: "POST", headers, body: req.body },
-        { mainWorld: viaMainWorld && capabilities.mainWorldFetch }
+        {
+          mainWorld: viaMainWorld && capabilities.mainWorldFetch,
+          timeoutMs: TIMEOUTS.transcript
+        }
       );
     } catch (error) {
+      if (error && error.code === ERR.TIMEOUT) {
+        throw new TranscriptTimeout(TIMEOUTS.transcript, { cause: error });
+      }
       if (error && error.code === "MAIN_WORLD_FETCH") {
-        throw new TranscriptUnavailable(String(error.message || error));
+        throw new TranscriptUnavailable(String(error.message || error), {
+          cause: error,
+          kind: "transport"
+        });
       }
       throw error;
     }
@@ -715,31 +786,52 @@ html[data-fiq-hide-shorts] .fiq-hidden {
     }
     if (!res.ok) {
       const detail = String(res.text || "").replace(/\s+/g, " ").slice(0, 160);
-      throw new TranscriptUnavailable(`get_panel HTTP ${res.status}: ${detail}`, { status: res.status });
+      throw new TranscriptUnavailable(`get_panel HTTP ${res.status}: ${detail}`, {
+        status: res.status,
+        kind: res.status === 401 || res.status === 403 ? "auth" : res.status >= 500 || res.status === 408 || res.status === 429 ? "transport" : "http"
+      });
     }
     try {
       return JSON.parse(res.text);
     } catch (err) {
-      throw new TranscriptUnavailable("get_panel returned non-JSON", { cause: err });
+      throw new TranscriptUnavailable("get_panel returned non-JSON", { cause: err, kind: "malformed" });
     }
   }
   async function fetchTranscript(videoId) {
     if (!VIDEO_ID_RE.test(String(videoId))) {
-      throw new TranscriptUnavailable(`bad video id: ${videoId}`);
+      throw new TranscriptUnavailable(`bad video id: ${videoId}`, { kind: "invalid" });
     }
     let json;
     try {
       json = await fetchPanel(videoId);
     } catch (err) {
       if (err instanceof TranscriptUnavailable) throw err;
-      throw new TranscriptUnavailable(`transcript fetch failed: ${err && err.message}`, { cause: err });
+      const message = String(err && err.message || err);
+      throw new TranscriptUnavailable(`transcript fetch failed: ${message}`, {
+        cause: err,
+        kind: /INNERTUBE_CONTEXT/i.test(message) ? "context" : "transport"
+      });
     }
     const segments = dedupeSegments(parsePanel(json));
-    if (!segments.length) throw new TranscriptUnavailable("no transcript segments in get_panel response");
+    if (!segments.length) {
+      throw new TranscriptUnavailable("no transcript segments in get_panel response", {
+        kind: "unavailable"
+      });
+    }
     const out = { segments, text: segments.map((s) => s.text).join(" ") };
     const lang = findLanguage(json);
     if (lang) out.lang = lang;
     return out;
+  }
+  function createTranscriptQueue(load = fetchTranscript) {
+    let tail = Promise.resolve();
+    return (videoId) => {
+      const run = tail.then(() => load(videoId));
+      tail = run.then(() => {
+      }, () => {
+      });
+      return run;
+    };
   }
 
   // extension/src/content/chips.js
@@ -813,6 +905,12 @@ html[data-fiq-hide-shorts] .fiq-hidden {
     if (!Number.isFinite(n) || n < threshold) return "low";
     return n >= goodScore ? "high" : "mid";
   }
+  var CONFIDENCE_FLOOR = 0.6;
+  function gradeConfidence(grade) {
+    const raw = grade == null ? null : grade.confidence;
+    if (typeof raw !== "number" || !Number.isFinite(raw)) return 0.5;
+    return Math.min(1, Math.max(0, raw));
+  }
   function round1(x) {
     return Math.round(x * 10) / 10;
   }
@@ -875,7 +973,12 @@ html[data-fiq-hide-shorts] .fiq-hidden {
         const iq = user ? overlayComposite(grade, rec.userScores) : modelComposite(grade);
         if (iq == null) return { ...base, state: "error", text: "!" };
         const band = bandFor(iq, prefs2);
-        if (band === "low") return { ...base, state: "low", text: "\u2717", user };
+        if (band === "low") {
+          if (user || gradeConfidence(grade) >= CONFIDENCE_FLOOR) {
+            return { ...base, state: "low", text: "\u2717", user };
+          }
+          return { ...base, state: "unsure", text: String(Math.round(iq)), user };
+        }
         return {
           ...base,
           state: band,
@@ -969,6 +1072,31 @@ html[data-fiq-hide-shorts] .fiq-hidden {
   var FEED_TILE_SELECTOR = "ytd-rich-item-renderer";
   var SIDEBAR_CONTAINER_SELECTOR = "ytd-watch-next-secondary-results-renderer, #related";
   var SIDEBAR_TILE_SELECTOR = "yt-lockup-view-model, ytd-compact-video-renderer";
+  var SCAN_MUTATION_OPTIONS = Object.freeze({
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["href", "title", "aria-label", "overlay-style"]
+  });
+  function handleScanMutations(records, schedule) {
+    let relevant = false;
+    for (const record of records || []) {
+      if (record && record.type === "childList") {
+        relevant = true;
+        continue;
+      }
+      if (!record || record.type !== "attributes") continue;
+      const target = record.target;
+      const tile = target && typeof target.closest === "function" ? target.closest(TILE_SELECTOR) : null;
+      if (!tile) continue;
+      if (record.attributeName === "title" && tile.dataset.fiqSeen === tileBinding(tile)) {
+        delete tile.dataset.fiqSeen;
+      }
+      relevant = true;
+    }
+    if (relevant) schedule();
+    return relevant;
+  }
   var SHORTS_LINK_SELECTOR = 'a[href*="/shorts/"]';
   var DURATION_SELECTOR = 'ytd-thumbnail-overlay-time-status-renderer, [class*="time-status"], [class*="badge-shape"]';
   var TITLE_SELECTOR = '#video-title, h3, [class*="__title"], a[title]';
@@ -1348,7 +1476,14 @@ ${transcript}` : head;
     const platform = navigator.userAgentData && navigator.userAgentData.platform || navigator.platform || "";
     return /mac|iphone|ipad/i.test(platform) ? "\u2318V" : "Ctrl+V";
   }
-  function createDiscussButton({ getContext: getContext2, getTranscript, isCurrent }) {
+  function createDiscussButton({
+    getContext: getContext2,
+    getTranscript,
+    isCurrent,
+    openWindow = () => window.open("about:blank", "_blank"),
+    copy = copyText,
+    notify = showToast
+  }) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "fiq-btn";
@@ -1356,35 +1491,69 @@ ${transcript}` : head;
     btn.title = "Copies this video + transcript to your clipboard and opens a new Claude chat";
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
-      runDiscuss(btn, { getContext: getContext2, getTranscript, isCurrent });
+      const preparedWindow = openWindow();
+      if (preparedWindow) {
+        try {
+          preparedWindow.opener = null;
+        } catch {
+        }
+      }
+      void runDiscuss(btn, {
+        getContext: getContext2,
+        getTranscript,
+        isCurrent,
+        preparedWindow,
+        copy,
+        notify
+      });
     });
     return btn;
   }
-  async function runDiscuss(btn, { getContext: getContext2, getTranscript, isCurrent }) {
+  async function runDiscuss(btn, {
+    getContext: getContext2,
+    getTranscript,
+    isCurrent,
+    preparedWindow,
+    copy = copyText,
+    notify = showToast
+  }) {
     const label = btn.textContent;
     btn.disabled = true;
     btn.textContent = "Preparing\u2026";
     try {
       const ctx = getContext2();
-      if (!ctx || !ctx.videoId) return;
+      if (!ctx || !ctx.videoId) {
+        preparedWindow?.close?.();
+        return;
+      }
       const transcript = capTranscript(await getTranscript());
-      if (isCurrent && !isCurrent()) return;
+      if (isCurrent && !isCurrent()) {
+        preparedWindow?.close?.();
+        return;
+      }
       const message = buildClaudeMessage(
         ctx.videoId,
         cleanText(ctx.title, CAPS.title) || null,
         cleanText(ctx.channel, CAPS.channel) || null,
         transcript
       );
-      const copied = await copyText(message);
-      const win = window.open(CLAUDE_URL, "_blank", "noopener,noreferrer");
+      const copied = await copy(message);
+      if (preparedWindow) {
+        if (preparedWindow.location && typeof preparedWindow.location.replace === "function") {
+          preparedWindow.location.replace(CLAUDE_URL);
+        } else if (preparedWindow.location) preparedWindow.location.href = CLAUDE_URL;
+      }
       const what = transcript ? `Transcript (~${countWords(transcript)} words) + video details copied` : "Video details copied (no transcript available)";
       if (!copied) {
-        showToast(`Copy was blocked by the browser \u2014 ${what.replace("copied", "not copied")}. Open ${CLAUDE_URL} and describe the video there.`);
-      } else if (!win) {
-        showToast(`${what} \u2014 open ${CLAUDE_URL} and press ${pasteHint()} (pop-up blocked).`);
+        notify(`Copy was blocked by the browser \u2014 ${what.replace("copied", "not copied")}. Open ${CLAUDE_URL} and describe the video there.`);
+      } else if (!preparedWindow) {
+        notify(`${what} \u2014 open ${CLAUDE_URL} and press ${pasteHint()} (pop-up blocked).`);
       } else {
-        showToast(`${what} \u2014 press ${pasteHint()} in the new Claude tab.`);
+        notify(`${what} \u2014 press ${pasteHint()} in the new Claude tab.`);
       }
+    } catch (error) {
+      preparedWindow?.close?.();
+      notify(`Could not prepare the Claude discussion: ${error && error.message || "unknown error"}`);
     } finally {
       if (!isCurrent || isCurrent()) {
         btn.disabled = false;
@@ -1410,6 +1579,10 @@ ${transcript}` : head;
     const n = clampScore(trust);
     if (n == null || n < 5) return "low";
     return n >= 8 ? "high" : "mid";
+  }
+  function cachedFactcheckOf(rec) {
+    const value = rec && (rec.factcheck || rec.grade && rec.grade.factcheck);
+    return value && value.trust != null ? value : null;
   }
   function scoresLine(grade, userScores) {
     if (!grade) return "";
@@ -1582,11 +1755,13 @@ ${transcript}` : head;
       }
     }
     function renderError(rec) {
-      st.tldrEl.textContent = `Grading failed: ${cleanText(rec.error, 200) || "unknown error"} \u2014 `;
+      const actionable = rec.errorRetryable !== false || rec.errorAction === "settings";
+      st.tldrEl.textContent = `Grading failed: ${cleanText(rec.error, 200) || "unknown error"}` + (actionable ? " \u2014 " : "");
       st.factEl.textContent = "";
+      if (!actionable) return;
       const retry = document.createElement("span");
       retry.className = "fiq-toggle";
-      retry.textContent = "retry";
+      retry.textContent = rec.errorAction === "settings" ? "open settings" : "retry";
       retry.addEventListener("click", () => {
         if (!st) return;
         st.tldrEl.textContent = "Grading\u2026";
@@ -1605,7 +1780,7 @@ ${transcript}` : head;
       st.renderedGrade = grade;
       st.tldrEl.textContent = cleanText(grade.tldr, CAPS.tldr);
       renderRating(rec);
-      renderFactSection();
+      renderFactSection(rec);
     }
     function renderRating(rec) {
       const id = st.id;
@@ -1667,10 +1842,30 @@ ${transcript}` : head;
       commentRow.append(comment.el, note);
       st.rateEl.append(rows.el, commentRow);
     }
-    function renderFactSection() {
+    function renderFactSection(rec) {
       st.factEl.textContent = "";
       if (!deps.prefs().factcheckEnabled) return;
+      const cached = cachedFactcheckOf(rec);
+      if (cached) {
+        renderFactCheck(st.factEl, cached);
+        return;
+      }
       st.factEl.appendChild(factButton());
+      restoreCachedFactcheck(rec);
+    }
+    function restoreCachedFactcheck(rec) {
+      const id = st && st.id;
+      if (!id) return;
+      const post = deps.post || bridgePost;
+      post(ROUTES.FACTCHECK, { videoId: id, cacheOnly: true }, { timeoutMs: TIMEOUTS.grades }).then((res) => {
+        if (!res || res.cached !== true || res.trust == null) return;
+        if (!st || st.id !== id) return;
+        const record = rec || deps.getRecord(id);
+        if (record) record.factcheck = res;
+        st.factEl.textContent = "";
+        renderFactCheck(st.factEl, res);
+      }).catch(() => {
+      });
     }
     function factButton() {
       const btn = document.createElement("button");
@@ -1695,6 +1890,8 @@ ${transcript}` : head;
       try {
         const res = await requestFactcheck(id, () => !!st && st.id === id);
         if (!st || st.id !== id) return;
+        const rec = deps.getRecord(id);
+        if (rec) rec.factcheck = res;
         renderFactCheck(st.factEl, res);
       } catch (err) {
         if (!st || st.id !== id) return;
@@ -1785,6 +1982,13 @@ ${transcript}` : head;
     const s = String(label || "");
     return WATCH_LATER_RE.test(s) && !WATCH_LATER_REMOVE_RE.test(s);
   }
+  function interestPayload(info) {
+    return {
+      videoId: info.id,
+      title: cleanText(info.title, CAPS.title) || null,
+      channel: cleanText(info.channel, CAPS.channel) || null
+    };
+  }
   function installInterestObserver({ getTileInfo, getWatchInfo }) {
     const sent = /* @__PURE__ */ new Set();
     let menuSource = null;
@@ -1793,7 +1997,7 @@ ${transcript}` : head;
       sent.add(info.id);
       bridgePost(
         ROUTES.INTEREST,
-        { videoId: info.id, title: cleanText(info.title, CAPS.title) || null },
+        interestPayload(info),
         { timeoutMs: TIMEOUTS.interest }
       ).catch(() => sent.delete(info.id));
     };
@@ -1835,6 +2039,132 @@ ${transcript}` : head;
     return () => document.removeEventListener("click", onClick, true);
   }
 
+  // extension/src/content/offline.js
+  var OFFLINE_FAILURE_LIMIT = 3;
+  var OFFLINE_RETRY_MS = 3e4;
+  function showBridgeOfflineNotice(doc, openSettings3) {
+    const existing = doc.querySelector(".fiq-offline-notice");
+    if (existing) return existing;
+    const notice = doc.createElement("div");
+    notice.className = "fiq-offline-notice";
+    notice.setAttribute("role", "status");
+    const text = doc.createElement("span");
+    text.textContent = "FeedIQ bridge is not running. Start it, then FeedIQ will reconnect automatically.";
+    const button = doc.createElement("button");
+    button.type = "button";
+    button.className = "fiq-btn";
+    button.textContent = "Open settings";
+    button.addEventListener("click", () => openSettings3());
+    notice.append(text, button);
+    (doc.body || doc.documentElement).appendChild(notice);
+    return notice;
+  }
+  function hideBridgeOfflineNotice(doc) {
+    doc.querySelector(".fiq-offline-notice")?.remove();
+  }
+  function createBridgeOfflineCircuit(deps) {
+    const failureLimit = deps.failureLimit || OFFLINE_FAILURE_LIMIT;
+    const retryMs = deps.retryMs || OFFLINE_RETRY_MS;
+    const setTimer = deps.setTimer || setTimeout;
+    const clearTimer = deps.clearTimer || clearTimeout;
+    let failures = 0;
+    let open = false;
+    let timer = null;
+    const schedule = () => {
+      if (!open || timer !== null) return;
+      timer = setTimer(() => {
+        timer = null;
+        Promise.resolve().then(deps.retry).then(recordSuccess, recordFailure);
+      }, retryMs);
+    };
+    const recordSuccess = () => {
+      failures = 0;
+      if (!open) return;
+      open = false;
+      if (timer !== null) clearTimer(timer);
+      timer = null;
+      deps.hide?.();
+      deps.onRecover?.();
+    };
+    const recordFailure = (error) => {
+      if (!error || error.code !== ERR.UNREACHABLE) {
+        failures = 0;
+        return false;
+      }
+      failures += 1;
+      if (!open && failures >= failureLimit) {
+        open = true;
+        deps.show?.();
+        deps.onOpen?.();
+      }
+      schedule();
+      return open;
+    };
+    const reset = () => {
+      failures = 0;
+      open = false;
+      if (timer !== null) clearTimer(timer);
+      timer = null;
+      deps.hide?.();
+    };
+    return {
+      isOpen: () => open,
+      failureCount: () => failures,
+      recordFailure,
+      recordSuccess,
+      reset
+    };
+  }
+
+  // extension/src/content/reliability.js
+  var MAX_TRANSCRIPT_ATTEMPTS = 3;
+  function transcriptFailureDecision(error, attempt) {
+    const kind = String(error && error.kind || "");
+    const status = Number(error && error.status);
+    const message = String(error && error.message || "transcript request failed");
+    if (kind === "unavailable" || kind === "invalid" || /no transcript segments|bad video id/i.test(message)) {
+      return {
+        state: "nocap",
+        retry: false,
+        retryable: false,
+        action: null,
+        message: "No transcript is available for this video."
+      };
+    }
+    if (kind === "auth" || status === 401 || status === 403) {
+      return {
+        state: "error",
+        retry: false,
+        retryable: false,
+        action: "settings",
+        message: "YouTube denied transcript access. Open FeedIQ settings to repair access, then reload this page."
+      };
+    }
+    if (kind === "context" || kind === "malformed" || kind === "http") {
+      return {
+        state: "error",
+        retry: false,
+        retryable: false,
+        action: null,
+        message: "YouTube transcript data is unavailable on this page. Reload the page and try again."
+      };
+    }
+    const transient = kind === "transport" || kind === "timeout" || error && error.code === ERR.TIMEOUT || status === 408 || status === 429 || status >= 500;
+    if (transient && attempt < MAX_TRANSCRIPT_ATTEMPTS) {
+      return { state: "idle", retry: true, retryable: true, action: null, message };
+    }
+    return {
+      state: "error",
+      retry: false,
+      retryable: true,
+      action: null,
+      message: transient ? `Transcript request failed after ${MAX_TRANSCRIPT_ATTEMPTS} attempts. Click to try again.` : "Transcript request failed. Click to try again."
+    };
+  }
+  function isAutoEligible(recordPage, currentPage, onFeedPage2) {
+    return !!onFeedPage2 && recordPage === currentPage;
+  }
+
   // extension/src/content/main.js
   var docEl = document.documentElement;
   var BEAT_MS = 3e3;
@@ -1862,23 +2192,26 @@ ${transcript}` : head;
   var videos = /* @__PURE__ */ new Map();
   var chipsById = /* @__PURE__ */ new Map();
   var autoLeft = DEFAULT_PREFS.autoGradeCount;
+  var pageGeneration = 0;
   var queue = [];
   var working = false;
   var probePending = /* @__PURE__ */ new Set();
   var probeTimer = null;
   var lastUrl = location.href;
   var scanTimer = null;
-  var ytTail = Promise.resolve();
+  var offlineCircuit = createBridgeOfflineCircuit({
+    retry: () => bridgePost(ROUTES.GRADES, { ids: [] }, { timeoutMs: TIMEOUTS.grades }),
+    show: () => showBridgeOfflineNotice(document, openSettings),
+    hide: () => hideBridgeOfflineNotice(document),
+    onOpen: suspendBridgeRetries,
+    onRecover: resumeBridgeRetries
+  });
+  var queuedTranscript = createTranscriptQueue(fetchTranscript);
   function fetchTranscriptQueued(videoId) {
-    const run = ytTail.then(async () => {
-      const result = await fetchTranscript(videoId);
+    return queuedTranscript(videoId).then((result) => {
       if (!result || !result.text) return null;
       return { text: result.text, segments: Array.isArray(result.segments) ? result.segments : [] };
     });
-    ytTail = run.then(() => {
-    }, () => {
-    });
-    return run;
   }
   var fetchTranscriptText = (videoId) => fetchTranscriptQueued(videoId).then((result) => result && result.text || null);
   function ensureRecord(info) {
@@ -1894,7 +2227,7 @@ ${transcript}` : head;
         transcriptSegments: null,
         transcriptAvailable: false,
         probed: false,
-        allowAuto: false,
+        autoPage: -1,
         wantsInteractive: false,
         priority: "background",
         error: null,
@@ -1903,7 +2236,11 @@ ${transcript}` : head;
         gradeDelay: 0,
         gradeTimer: null,
         gradeRequest: null,
-        promotionSent: false
+        promotionSent: false,
+        transcriptFailures: 0,
+        errorRetryable: true,
+        errorAction: null,
+        resumeAfterOffline: false
       };
       videos.set(info.id, rec);
     } else {
@@ -1946,6 +2283,10 @@ ${transcript}` : head;
   function queueProbe(id) {
     const rec = videos.get(id);
     if (!rec || rec.probePending) return;
+    if (offlineCircuit.isOpen()) {
+      rec.resumeAfterOffline = true;
+      return;
+    }
     rec.probePending = true;
     finish(id, { status: "probing" });
     probePending.add(id);
@@ -1959,9 +2300,11 @@ ${transcript}` : head;
     if (!ids.length) return;
     try {
       const res = await bridgePost(ROUTES.GRADES, { ids }, { timeoutMs: TIMEOUTS.grades });
+      offlineCircuit.recordSuccess();
       const grades = res && res.grades || {};
       for (const id of ids) applyProbe(id, grades[id]);
     } catch (err) {
+      const circuitOpen = offlineCircuit.recordFailure(err);
       const permanent = isPermanentBridgeError(err);
       for (const id of ids) {
         const rec = videos.get(id);
@@ -1972,7 +2315,8 @@ ${transcript}` : head;
           continue;
         }
         finish(id, { status: "idle" });
-        scheduleProbeRetry(id);
+        if (circuitOpen) rec.resumeAfterOffline = true;
+        else scheduleProbeRetry(id);
       }
     }
   }
@@ -2015,7 +2359,7 @@ ${transcript}` : head;
       enqueue(id, "interactive");
       return;
     }
-    if (rec.allowAuto && autoLeft > 0) {
+    if (isAutoEligible(rec.autoPage, pageGeneration, onFeedPage()) && autoLeft > 0) {
       autoLeft -= 1;
       enqueue(id, "background");
     }
@@ -2023,6 +2367,10 @@ ${transcript}` : head;
   function enqueue(id, priority) {
     const rec = videos.get(id);
     if (!rec || rec.status !== "idle") return;
+    if (offlineCircuit.isOpen()) {
+      rec.resumeAfterOffline = true;
+      return;
+    }
     rec.priority = priority;
     if (priority === "interactive") rec.wantsInteractive = true;
     finish(id, { status: "queued", error: null });
@@ -2050,10 +2398,6 @@ ${transcript}` : head;
       });
     }
   }
-  function isNoCaptions(err) {
-    const message = String(err && err.message || "");
-    return /no transcript segments|bad video id/i.test(message);
-  }
   async function workLoop() {
     working = true;
     while (queue.length) {
@@ -2072,18 +2416,29 @@ ${transcript}` : head;
           transcript = fetched && fetched.text || null;
           rec.transcript = transcript;
           rec.transcriptSegments = fetched && fetched.segments || null;
+          rec.transcriptFailures = 0;
           if (!liveConsumer(id)) {
             finish(id, { status: "idle" });
             continue;
           }
         }
+        if (offlineCircuit.isOpen()) {
+          rec.resumeAfterOffline = true;
+          finish(id, { status: "idle" });
+          continue;
+        }
         finish(id, { status: "grading" });
         fireGrade(id, rec.transcriptAvailable ? null : transcript);
       } catch (err) {
-        if (isNoCaptions(err)) {
-          finish(id, { status: "nocap", error: String(err && err.message || "no transcript") });
-        } else {
-          finish(id, { status: "idle" });
+        rec.transcriptFailures += 1;
+        const decision = transcriptFailureDecision(err, rec.transcriptFailures);
+        finish(id, {
+          status: decision.state,
+          error: decision.message,
+          errorRetryable: decision.retryable,
+          errorAction: decision.action
+        });
+        if (decision.retry) {
           scheduleGradeRetry(id);
         }
       }
@@ -2117,6 +2472,7 @@ ${transcript}` : head;
     });
   }
   function applyGrade(id, raw) {
+    offlineCircuit.recordSuccess();
     const grade = normalizeGrade(raw);
     if (!grade || grade.iq == null) {
       finish(id, { status: "error", error: "malformed grade payload" });
@@ -2129,11 +2485,14 @@ ${transcript}` : head;
       grade,
       userScores: grade.userScores || null,
       transcriptAvailable: true,
-      error: null
+      error: null,
+      errorRetryable: true,
+      errorAction: null
     });
   }
   function onGradeError(id, err) {
     const code = err && err.code;
+    const circuitOpen = offlineCircuit.recordFailure(err);
     if (code === ERR.INTERRUPTED) {
       repollGrades(id).catch(() => {
       });
@@ -2152,6 +2511,14 @@ ${transcript}` : head;
       finish(id, { status: "error", error: bridgeErrorText(err) });
       return;
     }
+    if (code === ERR.UNREACHABLE) {
+      finish(id, { status: "idle" });
+      const rec = videos.get(id);
+      if (circuitOpen) {
+        if (rec) rec.resumeAfterOffline = true;
+      } else scheduleGradeRetry(id);
+      return;
+    }
     finish(id, { status: "idle" });
     scheduleGradeRetry(id);
   }
@@ -2164,12 +2531,19 @@ ${transcript}` : head;
       await sleep2(REPOLL_SPACING_MS);
       try {
         const res = await bridgePost(ROUTES.GRADES, { ids: [id] }, { timeoutMs: TIMEOUTS.grades });
+        offlineCircuit.recordSuccess();
         const entry = res && res.grades && res.grades[id];
         if (entry && entry.grade) {
           applyGrade(id, entry.grade);
           return;
         }
-      } catch {
+      } catch (error) {
+        if (offlineCircuit.recordFailure(error)) {
+          const rec = videos.get(id);
+          if (rec) rec.resumeAfterOffline = true;
+          finish(id, { status: "idle" });
+          return;
+        }
       }
     }
     finish(id, { status: "idle" });
@@ -2178,6 +2552,10 @@ ${transcript}` : head;
   function scheduleGradeRetry(id, forcedDelay) {
     const rec = videos.get(id);
     if (!rec || rec.gradeTimer) return;
+    if (offlineCircuit.isOpen()) {
+      rec.resumeAfterOffline = true;
+      return;
+    }
     const delay = forcedDelay || rec.gradeDelay || BACKOFF_START_MS;
     if (!forcedDelay) rec.gradeDelay = Math.min(delay * 2, BACKOFF_MAX_MS);
     rec.gradeTimer = setTimeout(() => {
@@ -2203,6 +2581,11 @@ ${transcript}` : head;
       el.append(heading, document.createElement("br"), scoresLine(rec.grade, rec.userScores));
       const tldr = cleanText(rec.grade.tldr, CAPS.tldr);
       if (tldr) el.append(document.createElement("br"), document.createElement("br"), tldr);
+      if (gradeConfidence(rec.grade) < CONFIDENCE_FLOOR) {
+        const note = document.createElement("i");
+        note.textContent = "The transcript did not clearly support this grade.";
+        el.append(document.createElement("br"), document.createElement("br"), note);
+      }
       return;
     }
     if (rec.status === "nocap") {
@@ -2210,7 +2593,8 @@ ${transcript}` : head;
       return;
     }
     if (rec.status === "error") {
-      el.textContent = `Grading failed: ${cleanText(rec.error, 200) || "unknown error"} \u2014 click to retry`;
+      const action = rec.errorAction === "settings" ? " \u2014 click to open settings" : rec.errorRetryable === false ? "" : " \u2014 click to retry";
+      el.textContent = `Grading failed: ${cleanText(rec.error, 200) || "unknown error"}${action}`;
       return;
     }
     if (rec.status === "idle") {
@@ -2237,9 +2621,15 @@ ${transcript}` : head;
           else enqueue(id, "interactive");
           break;
         case "error":
+          if (rec.errorRetryable === false) {
+            if (rec.errorAction === "settings") openSettings();
+            break;
+          }
           rec.error = null;
           rec.status = "idle";
           rec.wantsInteractive = true;
+          rec.transcriptFailures = 0;
+          rec.gradeDelay = 0;
           if (!rec.probed) queueProbe(id);
           else enqueue(id, "interactive");
           break;
@@ -2286,7 +2676,7 @@ ${transcript}` : head;
     const info = tileInfo(tile);
     if (!info) return;
     const rec = ensureRecord(info);
-    if (allowAuto) rec.allowAuto = true;
+    if (allowAuto) rec.autoPage = pageGeneration;
     const existing = tile.querySelector(".fiq-chip");
     if (existing && existing.dataset.fiqId !== info.id) {
       detachChip(tile, existing, existing.dataset.fiqId, chipsById);
@@ -2321,8 +2711,14 @@ ${transcript}` : head;
     retryGrade: (id) => {
       const rec = videos.get(id);
       if (!rec) return;
+      if (rec.errorRetryable === false) {
+        if (rec.errorAction === "settings") openSettings();
+        return;
+      }
       rec.error = null;
       rec.wantsInteractive = true;
+      rec.transcriptFailures = 0;
+      rec.gradeDelay = 0;
       if (rec.status === "error" || rec.status === "nocap") rec.status = "idle";
       if (rec.status !== "idle") {
         promote(id);
@@ -2367,6 +2763,38 @@ ${transcript}` : head;
     closeRatePopover();
     hideTip();
     removeAllChips(chipsById);
+    offlineCircuit.reset();
+  }
+  function suspendBridgeRetries() {
+    if (probeTimer) clearTimeout(probeTimer);
+    probeTimer = null;
+    probePending.clear();
+    for (const { id } of queue.splice(0)) {
+      const rec = videos.get(id);
+      if (!rec) continue;
+      rec.resumeAfterOffline = true;
+      if (rec.status === "queued") finish(id, { status: "idle" });
+    }
+    for (const rec of videos.values()) {
+      if (rec.probeTimer) clearTimeout(rec.probeTimer);
+      if (rec.gradeTimer) clearTimeout(rec.gradeTimer);
+      rec.probeTimer = null;
+      rec.gradeTimer = null;
+      rec.probePending = false;
+      if (rec.status === "probing") {
+        rec.resumeAfterOffline = true;
+        finish(rec.id, { status: "idle" });
+      }
+    }
+  }
+  function resumeBridgeRetries() {
+    for (const rec of videos.values()) {
+      if (!rec.resumeAfterOffline || !liveConsumer(rec.id) || rec.status !== "idle") continue;
+      rec.resumeAfterOffline = false;
+      if (!rec.probed) queueProbe(rec.id);
+      else enqueue(rec.id, rec.priority === "interactive" ? "interactive" : "background");
+    }
+    scheduleScan();
   }
   function scheduleScan() {
     if (scanTimer) return;
@@ -2386,6 +2814,7 @@ ${transcript}` : head;
   }
   function onNavigate() {
     lastUrl = location.href;
+    pageGeneration += 1;
     autoLeft = prefs.autoGradeCount;
     hideTip();
     closeRatePopover();
@@ -2397,18 +2826,18 @@ ${transcript}` : head;
   function start() {
     applyTheme();
     new MutationObserver(applyTheme).observe(docEl, { attributes: true, attributeFilter: ["dark"] });
-    new MutationObserver(scheduleScan).observe(docEl, { childList: true, subtree: true });
+    new MutationObserver((records) => handleScanMutations(records, scheduleScan)).observe(docEl, SCAN_MUTATION_OPTIONS);
     window.addEventListener("yt-navigate-finish", onNavigate);
     installInterestObserver({
       getTileInfo: (tile) => {
         if (!prefs.enabled) return null;
         const info = tileInfo(tile);
-        return info ? { id: info.id, title: info.title } : null;
+        return info ? { id: info.id, title: info.title, channel: info.channel } : null;
       },
       getWatchInfo: () => {
         if (!prefs.enabled) return null;
         const info = watchInfo();
-        return info ? { id: info.id, title: info.title } : null;
+        return info ? { id: info.id, title: info.title, channel: info.channel } : null;
       }
     });
     onPrefsChanged((next) => {
@@ -2650,7 +3079,7 @@ ${transcript}` : head;
     const response = await responsePromise;
     return { ok: response.ok, status: response.status, text: await response.text() };
   }
-  function openSettings() {
+  function openSettings2() {
     return surface.openSettings?.();
   }
   async function copyText2(text) {
@@ -2687,7 +3116,7 @@ ${transcript}` : head;
     setPrefs: setPrefs2,
     onPrefsChanged: onPrefsChanged2,
     youtubeRequest: youtubeRequest2,
-    openSettings,
+    openSettings: openSettings2,
     copyText: copyText2,
     reportClientError,
     capabilities: Object.freeze({ mainWorldFetch: false })

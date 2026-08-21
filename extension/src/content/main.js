@@ -604,6 +604,13 @@ function buildChipTip(el, id) {
     el.append(heading, document.createElement('br'), scoresLine(rec.grade, rec.userScores));
     const tldr = chips.cleanText(rec.grade.tldr, chips.CAPS.tldr);
     if (tldr) el.append(document.createElement('br'), document.createElement('br'), tldr);
+    // Say why the chip is a neutral number rather than a verdict. Without this
+    // the softened chip just looks like an inconsistent one.
+    if (chips.gradeConfidence(rec.grade) < chips.CONFIDENCE_FLOOR) {
+      const note = document.createElement('i');
+      note.textContent = 'The transcript did not clearly support this grade.';
+      el.append(document.createElement('br'), document.createElement('br'), note);
+    }
     return;
   }
   if (rec.status === 'nocap') {
