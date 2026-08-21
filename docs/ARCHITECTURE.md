@@ -1,31 +1,39 @@
 # Architecture
 
-FeedIQ is two programs: an MV3 browser extension and a local Node bridge. The
-extension knows about YouTube's DOM and network shape; the bridge knows about
-storage, prompting and providers. They meet at one HTTP surface on
-`127.0.0.1:8490`, authenticated by a pairing token.
+FeedIQ is one backend and three clients. The clients know about YouTube's DOM
+and network shape; the bridge knows about storage, prompting and providers.
+They meet at one HTTP surface on `127.0.0.1:8490`, authenticated by a pairing
+token.
 
-The split exists for three reasons: model credentials never enter browser
-storage, transcripts and grades survive browser restarts, and the expensive,
-long-running work (a grade can take minutes) happens outside a service worker
-that the browser is free to kill.
+The split exists for three reasons: model credentials never enter the browser,
+transcripts and grades survive browser restarts, and the expensive,
+long-running work — a grade can take minutes — happens outside a service worker
+the browser is free to kill.
+
+The three clients are a Chrome MV3 extension, a Firefox MV3 extension and a
+Safari userscript. **Only the transport differs.** Everything above it —
+scanning, chips, tooltips, the watch panel, ratings, the transcript route, the
+retry and backoff rules — is the same code, compiled three ways. The bridge is
+never told which client it is talking to, and has no branch that depends on it;
+that is the property that keeps three clients honest against one backend.
 
 ```
   youtube.com tab                                       your machine
  ┌────────────────────────────────┐
- │ content scripts (isolated)     │  transcript fetch, one slot at a time
+ │ content modules (shared)       │  transcript fetch, one slot at a time
  │  scanner · chips · tooltip     │──────────────> youtube.com  InnerTube
- │  watch-panel · rating          │                /youtubei/v1/get_panel
+ │  watch-panel · rating · offline│                /youtubei/v1/get_panel
  │  interest · discuss · toast    │
  └───────────────┬────────────────┘
-                 │ runtime.connect({name:'feediq-bridge'})
-                 │ {id, route, method, body} → {id, ok, status, data}
-                 ▼
- ┌────────────────────────────────┐
- │ background (SW / event page)   │   sole owner of: pairing token,
- │  route enum · privilege split  │   YouTube slot lock, keepalive ticker
- │  keepalive · YT_SLOT lock      │
- └───────────────┬────────────────┘
+                 │ runtime/client-runtime.js   (the only platform seam)
+         ┌───────┴────────┐
+         │                │
+  extension-runtime   userscript-runtime
+   runtime port        GM.xmlHttpRequest
+   storage.local       GM.get/setValue
+   background YT_SLOT  navigator.locks
+         │                │
+         └───────┬────────┘
                  │ HTTP 127.0.0.1:8490, X-FeedIQ-Token
                  ▼
  ┌────────────────────────────────┐        ┌──────────────────────┐
@@ -43,32 +51,47 @@ that the browser is free to kill.
 Mirrors the repository layout; each directory is owned end to end by one
 concern.
 
-### Extension (`extension/src/`)
+### Clients (`extension/src/`)
+
+The directory is still called `extension/` because that is what most of it
+builds into; three of its subdirectories decide which client you get.
 
 | Path | Responsibility |
 |---|---|
-| `content/main.js` | entry: run-once lock, prefs, navigation, scan throttle |
+| `content/main.js` | shared entry: run-once lock, prefs, navigation, scan throttle, queues |
 | `content/scanner.js` | finds tiles, schedules grading, owns the auto-grade budget |
-| `content/chips.js` | score chip rendering, band colors, chip↔href revalidation |
+| `content/chips.js` | chip rendering, band colours, confidence gating, chip↔href revalidation |
 | `content/tooltip.js` | hover card: four axes, glance, TLDR |
 | `content/watch-panel.js` | replaces/restores the watch-page description node |
 | `content/rating.js` | four rating rows + comment → `POST /rate` |
 | `content/interest.js` | Watch Later *add* observation → `POST /interest` |
 | `content/discuss.js` | clipboard payload + `claude.ai` handoff |
+| `content/offline.js` | the bridge-offline circuit breaker and its single page notice |
+| `content/reliability.js` | retry classification: permanent vs transient, page-scoped auto eligibility |
 | `content/toast.js` | transient status messages |
 | `content/styles.css` | plain stylesheet, all rules under `.fiq-*` / `html[data-fiq-*]` |
 | `yt/context.js` | INNERTUBE context parsed from inline `<script>` text |
 | `yt/transcript.js` | `fetchTranscript(videoId)` — the transcript route |
-| `background/main.js` | port server, route enum, privilege split, YT slot lock |
-| `shared/constants.js` | `DEFAULT_BRIDGE_PORT`, `TIMEOUTS` |
-| `shared/messages.js` | `ROUTES`, `PORT_NAME`, `MSG`, `ERR` |
-| `shared/bridge-client.js` | `bridgePost` / `bridgeGet` / `BridgeError` |
-| `shared/prefs.js` | `storage.local` prefs with defaults and change events |
-| `options/`, `popup/` | vanilla HTML/CSS/JS settings surfaces |
+| `runtime/client-runtime.js` | **the seam.** The only platform dependency any content module imports. Contains no platform API itself. |
+| `runtime/extension-runtime.js` | its extension implementation: runtime port, `storage.local`, background YT slot, MAIN-world escalation |
+| `runtime/userscript-runtime.js` | its userscript implementation: `GM.xmlHttpRequest`, `GM.get/setValue`, Web Locks YT slot. The only file in the repo allowed to name `GM.*`, enforced by a test. |
+| `shared/protocol.js` | `ROUTES`, `ERR`, `TIMEOUTS` — platform-neutral |
+| `shared/bridge-errors.js` | `BridgeError`, permanence test, user-facing copy — platform-neutral |
+| `shared/pref-model.js` | defaults, key whitelist, type validation — platform-neutral, no storage |
+| `shared/constants.js` | `DEFAULT_BRIDGE_PORT` |
+| `shared/messages.js` | extension-only: `PORT_NAME`, `MSG.*` |
+| `background/main.js` | port server, closed route enum, sender privilege split, YT slot lock |
+| `settings/controller.js` | settings behaviour: load, validate, save, health, provider readiness — no DOM |
+| `settings/view.js` | the settings DOM, built with `createElement`/`textContent` only |
+| `entries/*.js` | extension entry points: install the extension runtime, then start a surface |
+| `userscript/main.js` | userscript entry: verify GM APIs, inject CSS, mount the gear + modal, start |
+| `options/`, `popup/` | the extension's own settings shells around the shared controller |
 
-Content scripts run in the isolated world and never fetch the bridge. The
-background is the only holder of the pairing token; that is what makes the
-privilege split below meaningful.
+Extension content scripts run in the isolated world and never fetch the bridge:
+the background is the only holder of the pairing token, which is what makes the
+privilege split below meaningful. A userscript has no background context, so it
+holds its token in GM storage and enforces the same closed route enum itself,
+in one module, before any I/O.
 
 ### Bridge (`bridge/`)
 
@@ -95,9 +118,22 @@ stdout/stderr goes so it never mixes into the redacted `bridge.log`. The directo
 is 0700 and every file in it — including SQLite's `-wal`/`-shm` — is 0600,
 re-`chmod`ed after each write because a mode argument only applies on create.
 
-## Message and port protocol
+## Transports
 
-Bridge traffic uses a long-lived port, not `sendMessage`. The caller opens
+Both implementations of the seam speak the same HTTP to the bridge — same
+routes, same methods, same JSON, same per-route timeouts, same error codes —
+and differ only in how a call gets from the page to `127.0.0.1`.
+
+**The userscript** calls `GM.xmlHttpRequest` directly. It is the only way to
+reach loopback from an HTTPS page in Safari; an ordinary `fetch` is blocked
+before it leaves. That transport is used for the bridge and for nothing else —
+YouTube is always the page's own `fetch`, so it carries the session the way the
+site's own requests do. The route is validated against the closed `ROUTES` enum
+in the client before any I/O, since there is no background to do it.
+
+**The extension** cannot do that, and should not: a content script holding the
+pairing token would hand it to any script that compromises the page. Instead it
+uses a long-lived port, not `sendMessage`. The caller opens
 `runtime.connect({name: PORT_NAME})` and posts frames:
 
 ```js
@@ -142,11 +178,22 @@ resolves the namespace as `const api = globalThis.browser ?? chrome`.
 ### YouTube slot lock
 
 Every YouTube network call — there is exactly one kind, the transcript fetch —
-must first request a slot via `MSG.YT_SLOT`. The background grants slots
-globally, at least 2 s apart, and persists `lastYtCallAt` in `storage.local` so
-a service-worker restart cannot reset the spacing. This is a hard invariant: no
-fan-out against YouTube, across any number of tabs. The per-tab auto-grade
-budget limits how much work starts; the bridge's rolling rate cap bounds spend.
+must first take a global slot, granted at least 2 s apart across every tab.
+This is a hard invariant: no fan-out against YouTube, ever. The per-tab
+auto-grade budget limits how much work starts; the bridge's rolling rate cap
+bounds spend.
+
+Each client provides it differently, and both persist the timestamp so a
+restart cannot reset the spacing:
+
+- **Extension:** `MSG.YT_SLOT` to the background, which serializes grants and
+  persists `lastYtCallAt` in `storage.local`. If the background is unreachable
+  (a worker mid-restart) the client falls back to per-tab spacing — weaker than
+  the global guarantee, but still spacing, which is the point.
+- **Userscript:** `navigator.locks` around a timestamp in GM storage, released
+  before the response is awaited so the lock serializes the *start* of calls
+  rather than their duration. If Web Locks is unavailable the client says so
+  and refuses to auto-grade rather than quietly fanning out.
 
 ## The transcript route
 
@@ -177,12 +224,17 @@ is written down precisely. `yt/transcript.js` exports
    `transcript-trim.js` is idempotent — sampling and whitespace only — and must
    never de-duplicate again: doubled text would skew the words-per-minute
    evidence the grading rubric is calibrated against.
-8. **Firefox fallback.** Behind the build flag `FIQ_MAIN_WORLD_FETCH` (off by
-   default): if the same-origin fetch still 401/403s after the dual retry, the
-   background injects a MAIN-world fetch helper with
-   `scripting.executeScript({world: 'MAIN'})` (Firefox ≥128) and the content
-   script retries through it. The raw `fetch` call is isolated in one function
-   so the swap is a single line.
+8. **Firefox fallback.** Compiled into the Firefox build by default (and
+   available elsewhere via `--main-world-fetch`): if the same-origin fetch
+   still 401/403s after the dual retry, the background injects a MAIN-world
+   fetch helper with `scripting.executeScript({world: 'MAIN'})` (Firefox ≥128)
+   and the content script retries through it. The escalation is
+   isolated → dual-auth → MAIN world, in that order, and the handler accepts
+   exactly one URL pattern and method. The userscript never needs this: its
+   page-context `fetch` already carries the session.
+9. **Deadline.** Every attempt runs under the transcript route's own budget. A
+   request that is accepted and never answered must not be able to wedge the
+   tab's queue — which is exactly what it used to do.
 
 **Dead ends — verified, do not retry.** The legacy `get_transcript` endpoint
 returns 400 even when called from inside the browser. The `timedtext`
@@ -264,11 +316,19 @@ code fences are stripped, and any line containing `<<<`, a nonce fragment or
 
 ## Versioned cache and lazy re-grade
 
-`GRADE_VERSION` and `TRANSCRIPT_VERSION` are integers stored on every row. One
-exported predicate, `isCurrentGrade(row)` in `lib/grades.js`, decides freshness,
-and `/grade`, `/grades` and the `/health` graded count all call it — no route may
-inline its own version comparison, because a second copy is how a cache starts
-lying.
+`GRADE_VERSION` and `TRANSCRIPT_VERSION` are integers stored on every row, and
+`contentHash` is a SHA-256 over exactly the inputs that determine the prompt —
+the normalized transcript, the sanitized title and channel, and the word count.
+One exported predicate, `isCurrentGrade(row)` in `lib/grades.js`, decides
+freshness from all three, and `/grade`, `/grades`, `/rate` and the `/health`
+graded count all call it — no route may inline its own comparison, because a
+second copy is how a cache starts lying.
+
+The hash is what makes freshness mean something. Two version integers say "the
+rubric has not changed"; they cannot say "and this is still the same video I
+read". A transcript that was re-fetched, corrected, or sampled differently
+produces a different hash and re-grades. Your profile is deliberately *not* in
+the hash: refining it must not invalidate every grade in the database.
 
 When the rubric or the transcript pipeline changes, the version constant is
 bumped and every existing row becomes a cache miss. Those rows are **not** batch
@@ -295,10 +355,13 @@ the graded count.
 
 **Origins.** Allowed: `chrome-extension://<pinned id>` — the id is pinned by a
 fixed `"key"` in `manifest.chrome.json`, and `--allow-extension-origin` adds
-more — and `moz-extension://*`, where the per-profile UUID makes the origin
-useless as an authenticator and the token does that job instead. Page origins
-are never allowlisted: `Origin: https://www.youtube.com` gets 403, because
-content scripts do not talk to the bridge at all. Requests with no `Origin`
+more — plus `moz-extension://*` and `safari-web-extension://<uuid>`, where the
+per-profile or per-install UUID makes the origin useless as an authenticator and
+the token does that job instead. Both are matched anchored and UUID-shaped, so a
+crafted value is rejected rather than pattern-matched loosely. Page origins are
+never allowlisted: `Origin: https://www.youtube.com` gets 403 — no client
+reaches the bridge from page context, and the userscript's requests carry its
+manager's extension origin, not youtube.com's. Requests with no `Origin`
 (curl, CLI) are accepted but still need the token except on `/health`. Allowed
 responses echo `Access-Control-Allow-Origin` plus `Vary: Origin`; `OPTIONS`
 answers 204 with the method/header allowlist and a 600 s max-age.

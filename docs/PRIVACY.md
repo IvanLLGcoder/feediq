@@ -28,10 +28,13 @@ Everything lives in one 0700 directory —
 | `bridge.log` | video ids, durations, timings, errors (redacted, never key material) |
 | `launchd.log` | whatever the LaunchAgent's process wrote to stdout/stderr |
 
-The extension's own `storage.local` holds preferences and the pairing token
-only. **API keys never touch extension storage**, and they are never written to
-the database (it gets copied for evals), to argv, to the LaunchAgent plist
-(0644 and swept into backups), or to any log line or error body.
+The client stores preferences and the pairing token, and nothing else: the
+extension in its own `storage.local`, the userscript under two `GM` keys with
+the token kept separate from everything else. **API keys never touch client
+storage**, and they are never written to the database (it gets copied for
+evals), to argv, to the LaunchAgent plist (0644 and swept into backups), or to
+any log line or error body. The key file is written atomically with a backup, so
+a crash cannot leave it truncated.
 
 ## What leaves your machine, per provider
 

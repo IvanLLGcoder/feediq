@@ -1,29 +1,33 @@
-# FeedIQ — build specification (v2, post-critique)
+# FeedIQ — specification
 
-FeedIQ is a browser extension (Chrome + Firefox, Manifest V3) plus a local Node
-bridge that acts as an intelligence layer for the YouTube feed: every video is
-graded from its transcript BEFORE you click it, tiles get score chips, hover
-shows a TLDR, low-scoring videos are flagged, Shorts/lives can be hidden, and a
-watch-page panel adds ratings + on-demand fact-checks.
+This is the contract the implementation is held to. Where a comment, a README
+sentence or a convenient shortcut disagrees with this file, this file wins and
+the code changes; where this file is genuinely wrong, it is amended in the same
+commit that changes the behaviour. Every hard invariant at the bottom is
+enforced by a test, CI, or both.
 
-Data-flow honesty (this wording, not "everything is local", flows into README
-and PRIVACY.md): FeedIQ stores everything locally — grades, transcripts,
-profile and keys never leave your machine except through the provider you
-choose. What leaves depends on that choice: CLI providers (Codex, Claude Code)
-send transcripts through your existing subscription; Anthropic / Fireworks /
-custom endpoints send the transcript, your learned profile and recent interest
-titles to that API; fact-check additionally issues live web searches derived
-from the transcript; the Discuss button copies the transcript to your
-clipboard and opens claude.ai.
+FeedIQ is one local Node bridge and three clients — a Chrome MV3 extension, a
+Firefox MV3 extension and a Safari userscript — that act as an intelligence
+layer over the YouTube feed: every video is graded from its transcript BEFORE
+you click it, tiles get score chips, hover shows a TLDR, videos below your bar
+are flagged, Shorts and lives can be hidden, and a watch-page panel adds
+ratings and on-demand fact-checks.
 
-This is a clean-room rewrite of a proven Safari userscript prototype. The
-prototype is a READ-ONLY local reference; its absolute path and key line
-references live in `docs/local/REFERENCE.md` (gitignored — never commit
-absolute personal paths; CI greps for absolute `/Users` home paths and that
-scan must come back empty, so this file spells none of them out). Builders
-MUST read the referenced files before implementing and MUST NOT modify them.
-Verified platform facts (Chrome/Firefox MV3) live in `docs/RESEARCH.md`;
-where this spec and RESEARCH.md overlap, this spec wins.
+**Only the transport differs between the clients.** The bridge is never told
+which one it is talking to and contains no branch that depends on it.
+
+Data-flow honesty (this wording, not "everything is local", is what flows into
+README.md and PRIVACY.md): FeedIQ stores everything locally — grades,
+transcripts, profile and keys never leave your machine except through the
+provider you choose. What leaves depends on that choice: CLI providers (Codex,
+Claude Code) send transcripts through your existing subscription;
+Anthropic / Fireworks / custom endpoints send the transcript, your learned
+profile and recent interest titles to that API; fact-check additionally issues
+live web searches derived from the transcript; the Discuss button copies the
+transcript to your clipboard and opens claude.ai.
+
+Verified platform facts (Chrome/Firefox MV3, Safari userscript managers) live
+in `docs/RESEARCH.md`; where this spec and RESEARCH.md overlap, this spec wins.
 
 ## Product principle
 
@@ -31,34 +35,36 @@ Content quality first. Topic/channel affinity must never raise a grade by
 itself, and unfamiliar subject matter must never lower one. A favorite-topic
 rehash should lose to an unexpected video with real substance.
 
-## Grading axes (RENAMED — public-facing; old names are banned)
+## Grading axes
 
-All four axes are integers 1–10, HIGHER = BETTER (uniform polarity — the
-prototype's inverted third axis is deliberately gone):
+All four axes are integers 1–10, HIGHER = BETTER. The uniform polarity is
+deliberate: an axis that ran the other way was a persistent source of misread
+scores, in the UI and in the prompt alike.
 
-| New name  | JSON key | Meaning | Ported from |
-|-----------|----------|---------|-------------|
-| Insight   | `insight` | Brain stimulation: new ideas, perspectives, mental models. Entertainment as a vehicle for substance counts; empty entertainment does not. | old `usefulness` (prompt-v3 framing) |
-| Depth     | `depth`   | Substance per minute; no padding or filler. | old `density` |
-| Craft     | `craft`   | Did the creator do real work: research, firsthand investigation, originality. "Could a chatbot paraphrase produce this?" scores LOW. | old `slop`, **polarity inverted** |
-| Novelty   | `novelty` | How much genuinely NEW the viewer gets. Orthogonal to craft: novelty judges WHAT is said, craft judges whether the CREATOR worked for it. | old `novelty` |
+| Name  | JSON key | Meaning |
+|-------|----------|---------|
+| Insight   | `insight` | Brain stimulation: new ideas, perspectives, mental models. Entertainment as a vehicle for substance counts; empty entertainment does not. |
+| Depth     | `depth`   | Substance per minute; no padding or filler. |
+| Craft     | `craft`   | Did the creator do real work: research, firsthand investigation, originality. "Could a chatbot paraphrase produce this?" scores LOW. |
+| Novelty   | `novelty` | How much genuinely NEW the viewer gets. Orthogonal to craft: novelty judges WHAT is said, craft judges whether the CREATOR worked for it. |
 
 Composite: `iq = (insight + depth + craft + novelty) / 4`, one decimal,
 computed by the BRIDGE (single source of truth; model-only — user rating
 overlays are display-side).
 
 Extras: `listenable` (bool — works as audio-only), `glance` (3–8 words, what
-the video visually is; old `look`), `tldr` (2–3 sentences). `glance`/`tldr`
+the video visually is), `tldr` (2–3 sentences), and `confidence` (0–1: how
+well the sampled transcript supported the judgement — evidence coverage, not
+self-assurance; it gates presentation and never a score). `glance`/`tldr`
 are written in the VIDEO'S OWN LANGUAGE; JSON keys/enums stay English.
 
-The prototype's `speed` field (suggested playback speed) is **DROPPED**:
-remove it from the prompt, JSON schema, parser, DB schema and UI. Do not
-carry it over.
+A suggested-playback-speed field is deliberately absent: it invited people to
+treat a grade as a viewing instruction, which is not what this is for.
 
 Banned words in code/UI/docs (docs/SPEC.md itself excepted): "slop",
 "brain rot", "usefulness", "density". Filtered-video copy: "below your bar".
 
-### Rubric porting (I1)
+### Rubric
 
 Port from `buildPrompt` (reference server.js; see REFERENCE.md for lines),
 translating names and inverting the craft bands:
@@ -90,45 +96,49 @@ translating names and inverting the craft bands:
   Version-mismatched rows are cache misses refreshed on encounter (lazy),
   never batch re-graded.
 
-## Repository layout & stream ownership (STRICT)
+## Repository layout
 
 ```
 feediq/
-├── README.md                      # I7
-├── LICENSE  package.json          # scaffold (I5 may edit package.json scripts)
+├── README.md  LICENSE  CHANGELOG.md  CONTRIBUTING.md
+├── SECURITY.md  SUPPORT.md  CODE_OF_CONDUCT.md
+├── package.json                   # the single source of the version number
 ├── docs/
-│   ├── SPEC.md  RESEARCH.md       # orchestrator-owned (read-only for streams)
-│   ├── ARCHITECTURE.md  PRIVACY.md  PROVIDERS.md   # I7
-│   └── local/                     # gitignored (REFERENCE.md lives here)
+│   ├── SPEC.md                    # this file: the contract
+│   ├── ARCHITECTURE.md            # how it is built, and why
+│   ├── PRIVACY.md  PERMISSIONS.md # what leaves, and what is asked for
+│   ├── PROVIDERS.md  TROUBLESHOOTING.md  RELEASING.md
+│   ├── RESEARCH.md                # verified platform facts
+│   └── local/                     # gitignored: personal paths and tools
 ├── extension/
-│   ├── manifest.base.json  manifest.chrome.json  manifest.firefox.json  # I5
-│   ├── icons/                     # I5 (generated)
+│   ├── manifest.base.json  manifest.chrome.json  manifest.firefox.json
+│   ├── icons/                     # generated by tools/gen-icons.mjs
 │   └── src/
-│       ├── content/               # I2 — main.js scanner.js chips.js tooltip.js
-│       │                          #      watch-panel.js rating.js interest.js
-│       │                          #      discuss.js toast.js styles.css
-│       ├── yt/                    # I3 — context.js transcript.js
-│       ├── background/            # I3 — main.js
-│       ├── shared/
-│       │   ├── constants.js  messages.js  bridge-client.js   # I3
-│       │   └── prefs.js           # I4
-│       ├── options/               # I4 — options.html/js/css
-│       └── popup/                 # I4 — popup.html/js/css
+│       ├── content/               # shared UI: main scanner chips tooltip
+│       │                          #   watch-panel rating interest discuss
+│       │                          #   offline reliability toast styles.css
+│       ├── yt/                    # context.js transcript.js
+│       ├── runtime/               # client-runtime.js (the seam) +
+│       │                          #   extension-runtime.js userscript-runtime.js
+│       ├── shared/                # protocol bridge-errors pref-model
+│       │                          #   constants messages
+│       ├── settings/              # controller.js view.js (shared surface)
+│       ├── background/            # extension only: port server, slot lock
+│       ├── entries/               # extension entry points
+│       ├── userscript/            # userscript entry + its modal CSS
+│       └── options/  popup/       # the extension's settings shells
 ├── bridge/
-│   ├── server.js                  # I1 — thin entry
-│   ├── lib/                       # I1 — db.js migrations.js settings.js keys.js
-│   │                              #      security.js grades.js profile.js
-│   │                              #      factcheck.js transcript-trim.js limiter.js
-│   │                              #      providers/{index,codex,claude,anthropic,openai-compat}.js
-│   └── install/                   # I5 — install.mjs uninstall.mjs com.feediq.bridge.plist.tmpl
-├── tools/                         # I5 — build.mjs gen-icons.mjs
-├── test/                          # I6 — *.test.mjs; fixtures in test/fixtures/ (fakes: *.cli.mjs)
-└── .github/workflows/ci.yml      # I5
+│   ├── server.js                  # thin entry: argv/env, listen, dispatch
+│   ├── lib/                       # db migrations settings keys security
+│   │                              #   grades profile factcheck transcript-trim
+│   │                              #   limiter providers/*
+│   └── install/                   # LaunchAgent install/uninstall + plist
+├── tools/                         # build.mjs gen-icons.mjs
+├── test/                          # *.test.mjs (hermetic) + e2e/ (opt-in)
+└── .github/                       # CI, release, templates, dependabot
 ```
 
-Cross-stream needs are covered ONLY by the pinned interfaces below.
-
-## Shared constants (`shared/constants.js`, I3 — exact)
+## Shared constants (`shared/constants.js` — exact)
 
 ```js
 export const DEFAULT_BRIDGE_PORT = 8490;
@@ -137,11 +147,11 @@ export const TIMEOUTS = { health: 5000, settings: 5000, grades: 10000,
 ```
 
 The bridge's listen default and the plist template mirror
-`DEFAULT_BRIDGE_PORT`; an I6 test greps both files for `8490` to keep them in
+`DEFAULT_BRIDGE_PORT`; a test greps both files for `8490` to keep them in
 sync. `npm run bridge` uses port 8490 with `./data`; on EADDRINUSE the bridge
 exits with a message naming the likely conflict (installed LaunchAgent).
 
-## Messaging contract (`shared/messages.js`, I3 — exact)
+## Messaging contract (`shared/protocol.js` + `shared/messages.js` — exact)
 
 ```js
 export const ROUTES = { GRADES:'/grades', GRADE:'/grade', RATE:'/rate',
@@ -179,13 +189,13 @@ export const ERR = { UNREACHABLE:'UNREACHABLE', HTTP:'HTTP',
   `runtime.onMessage` with the cross-browser idiom: the listener
   synchronously `return true` and calls `sendResponse` later — never returns
   a Promise. All extension code uses `const api = globalThis.browser ?? chrome`.
-- **Global YouTube spacing** (Invariant 1 across tabs): before EVERY YouTube
+- **Global YouTube spacing** (Invariant 1, across tabs and clients): before EVERY YouTube
   network call, the content script requests a slot via `MSG.YT_SLOT`; the
   background serializes grants globally ≥2 s apart, persisting `lastYtCallAt`
   in `storage.local` so SW restarts don't reset it. Auto-grade budget stays
   per-tab; the bridge-side rate cap (below) bounds total spend.
 
-`shared/bridge-client.js` (I3 — exact exports):
+`shared/bridge-errors.js` and the `runtime/client-runtime.js` facade (exact exports):
 
 ```js
 export class BridgeError extends Error {}   // .code (ERR.*), .status?, .body?
@@ -195,7 +205,7 @@ export async function bridgeGet(route, {timeoutMs} = {}) {}
 
 Timeouts come from `TIMEOUTS` by route unless overridden.
 
-## Prefs (`shared/prefs.js`, I4 — exact)
+## Prefs (`shared/pref-model.js` — exact)
 
 ```js
 export const DEFAULT_PREFS = {
@@ -212,7 +222,7 @@ Stored in `storage.local`. API keys NEVER touch extension storage.
 Chip bands: `iq < threshold` → red ✗ (never 🔊); `threshold ≤ iq < goodScore`
 → amber; `iq ≥ goodScore` → green. Options enforces `goodScore ≥ threshold`.
 
-## YouTube data layer (I3)
+## YouTube data layer
 
 `yt/context.js`: parse INNERTUBE context from inline `<script>` TEXT (never
 `window.ytcfg` — dead in isolated world). Cache ONLY successful lookups;
@@ -248,7 +258,7 @@ the reference `yt-api.js` faithfully, including ALL of:
 DEAD ENDS (verified; do not retry): legacy `get_transcript` (400 even
 in-browser); timedtext `captionTracks` (pot-gated, content-bound tokens).
 
-## Content UI (I2) — feature parity with the prototype
+## Content UI
 
 - Feed: first `autoGradeCount` tiles auto-grade; the rest get a ✨ analyze
   button. Chip = `iq` colored by the bands above. Hover tooltip: four axes,
@@ -271,7 +281,7 @@ in-browser); timedtext `captionTracks` (pot-gated, content-bound tokens).
   30 s, and retry only while `hasLiveConsumer(id)` — a tile whose chip no
   longer matches its href, or a navigated-away watch page, cancels. Export
   `hasLiveConsumer` and other pure helpers (chip↔href revalidation,
-  live-badge detection, `buildClaudeMessage`, band mapping) for I6 unit tests.
+  live-badge detection, `buildClaudeMessage`, band mapping) for unit tests.
 - Navigation: `window.addEventListener('yt-navigate-finish', …)` plus a
   URL-change check inside the scan throttle as fallback (`popstate` alone is
   insufficient). On navigation: tear down watch state, restore description,
@@ -305,7 +315,7 @@ in-browser); timedtext `captionTracks` (pot-gated, content-bound tokens).
   plain stylesheet (NOT imported from JS), every rule scoped under `.fiq-*`
   or `html[data-fiq-*]`; nothing styles bare YouTube selectors.
 
-## Options & popup (I4)
+## Settings surfaces
 
 Options sections:
 1. **Bridge** — port field (warning: bridge must be restarted with matching
@@ -333,7 +343,7 @@ Popup: enabled toggle, bridge status dot (via HEALTH), threshold readout,
 "Options" link. Both pages: vanilla HTML/CSS/JS, `prefers-color-scheme`
 aware, no frameworks.
 
-## Bridge (I1)
+## Bridge
 
 Zero-npm-dependency Node ≥24 (`node:sqlite` unflagged; server.js exits with
 a readable message on unsupported Node). Listen `127.0.0.1:8490` (`--port`,
@@ -398,8 +408,9 @@ POST, OPTIONS`, `Access-Control-Allow-Headers: Content-Type, X-FeedIQ-Token`,
 public→local). Host header must EXACTLY equal `127.0.0.1:<actual listening
 port>` or `localhost:<same>` — checked against `server.address().port`,
 else 403 before routing. Every response: `X-Content-Type-Options: nosniff`,
-`Cache-Control: no-store`. The bridge serves NO HTML (the prototype's
-`/config` page is deliberately not ported). URL parse inside try/catch;
+`Cache-Control: no-store`. The bridge serves NO HTML — configuration
+belongs in the client's settings surface, not in a page served by a process
+holding your credentials. URL parse inside try/catch;
 malformed input → 400, never 500. JSON POSTs only.
 
 ### Model output is untrusted
@@ -478,7 +489,7 @@ refine prompt are truncated to 150 chars; the refine reply is capped at 10
 lines / 2000 chars, learned-markers and code fences stripped, and any line
 containing `<<<`, a nonce fragment, or `ignore previous` is dropped.
 
-## Build, manifests, install, CI (I5)
+## Build, manifests, install, CI
 
 Merged-manifest skeleton (pinned; build.mjs deep-merges base + per-target
 overlay and must emit exactly these paths under `dist/<target>/`):
@@ -530,7 +541,7 @@ empty; the banned-CLI-flags grep must be empty;
 then `npm ci`, `npm test` (with `FEEDIQ_OFFLINE=1 FEEDIQ_TEST=1`),
 `node tools/build.mjs --target=all`, upload zips.
 
-## Tests (I6, `node:test`; script: `node --test "test/**/*.test.mjs"`)
+## Tests (`node:test`; script: `node --test "test/**/*.test.mjs"`)
 
 Fakes live in `test/fixtures/` named `*.cli.mjs` (never `*.test.*` — node
 --test must not execute them). Tests set `FEEDIQ_CODEX_BIN`/
@@ -562,27 +573,53 @@ PATH with the fixture bin dir; a fake OpenAI-compatible HTTP server on
   for this): route-enum rejection, sender privilege split (content sender +
   SETTINGS → rejected), port reply shapes, ERR codes. Constants mirror test
   (8490 in bridge default + plist template).
-- I2 pure helpers: `hasLiveConsumer`, chip↔href revalidation, live-badge
+- Pure content helpers: `hasLiveConsumer`, chip↔href revalidation, live-badge
   regex, `buildClaudeMessage` (drops only `null`, keeps `''`), band mapping.
 
-## Hard invariants (violating any fails review)
+## Hard invariants
 
-1. YouTube calls globally serialized ≥2 s via background YT_SLOT; never fan
-   out against YouTube.
-2. No innerHTML/insertAdjacentHTML anywhere in extension code.
-3. CLI children: ended-stdin prompts, empty tmp cwd, minimal env, shell:false,
-   no bypass/auto-approve flags, read-only sandboxes.
-4. Bridge: zero npm deps; idempotent migrations; lazy re-grades only; one
-   `isCurrentGrade` predicate.
-5. Content scripts never fetch the bridge; all bridge HTTP goes through the
-   background port with the closed ROUTES enum and sender privilege split.
-6. Keys: only in `llm-keys.json` (0600); never in DB, extension storage,
-   logs, error bodies, plist, or argv; fingerprints only in UI; key bound to
-   its baseUrl.
-7. The reference prototype and the live Safari deployment stay untouched
-   (port 8490, app-dir `feediq`).
-8. Model output is data: sanitized/clamped at the bridge, `textContent`-only
-   at the client; transcripts/profile are nonce-fenced DATA in prompts.
+Violating any of these fails review. Each is enforced by a test, by CI, or by
+both — the enforcement is named so it can be found and, if it ever stops
+enforcing, fixed.
+
+1. **YouTube calls are globally serialized, ≥2 s apart, and never fan out.**
+   The extension takes the slot from its background (`MSG.YT_SLOT`, persisted
+   timestamp); the userscript takes it with `navigator.locks` over a persisted
+   timestamp and refuses to auto-grade if Web Locks is missing rather than
+   degrading silently.
+2. **No `innerHTML` / `insertAdjacentHTML` in client code.** YouTube enforces
+   Trusted Types and model output is untrusted text. CI greps `extension/src`.
+3. **CLI children:** ended-stdin prompts, empty temp cwd, minimal env,
+   `shell: false`, no permission-bypass or auto-approve flags, read-only
+   sandboxes. CI greps for the banned flags.
+4. **Bridge:** zero npm runtime dependencies; additive idempotent migrations
+   inside a transaction; lazy re-grades only; exactly one `isCurrentGrade`
+   predicate, called by every route that decides freshness.
+5. **No client reaches the bridge from page context.** *Extension* content
+   scripts never fetch the bridge at all: every call goes through the
+   background port with the closed `ROUTES` enum and the sender privilege
+   split, and the background is the only holder of the pairing token. The
+   *userscript* has no background context, so its one permitted transport is
+   `GM.xmlHttpRequest` from `runtime/userscript-runtime.js`, which validates
+   against the same closed enum before any I/O. `GM.*` may appear in that one
+   file and nowhere else. Both are asserted by `test/repo.hygiene.test.mjs`.
+6. **Keys live only in `llm-keys.json`** (0600, in a 0700 directory), written
+   atomically with a backup; never in the database, browser or GM storage,
+   logs, error bodies, the plist, or argv. Fingerprints only in any UI, and a
+   key is bound to the base URL it was stored for.
+7. **The bridge never learns which client it is talking to.** No client-type
+   header, no per-client route, no branch on user agent. The pairing token is
+   the authenticator, for all three.
+8. **Model output is data:** sanitized and clamped at the bridge,
+   `textContent`-only at the client; transcripts and the profile are
+   nonce-fenced DATA blocks inside prompts.
+9. **A grade is only current for the content it was computed from.** Freshness
+   requires the grade version, the transcript version and the content hash to
+   match; ratings carry the grade identity they were given against, in
+   append-only history.
+10. **Confidence never touches a score.** It gates presentation only — a low
+    grade the model could not support is shown as a number, not asserted as
+    below your bar — and it is clamped at the bridge.
 
 ## Style
 
