@@ -1,181 +1,61 @@
-/* Neutral, framework-free styling for the options page. Light palette on
-   :root, dark palette swapped under prefers-color-scheme so the page follows
-   the browser theme. */
-
 :root {
-  --bg: #f6f7f9;
-  --panel: #ffffff;
-  --panel-2: #f0f2f5;
-  --text: #14181d;
-  --muted: #5d6875;
-  --line: #d8dde4;
-  --line-strong: #b9c1cc;
-  --accent: #2f6fed;
-  --accent-text: #ffffff;
-  --ok: #1f9d55;
-  --warn: #c07a00;
-  --bad: #cc3344;
-  --idle: #9aa4b0;
-  --radius: 10px;
+  --bg: #f6f7f9; --panel: #fff; --panel-2: #f0f2f5; --text: #14181d;
+  --muted: #5d6875; --line: #d8dde4; --line-strong: #b9c1cc;
+  --accent: #2f6fed; --accent-text: #fff; --ok: #1f9d55;
+  --warn: #c07a00; --bad: #cc3344; --idle: #9aa4b0;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0e1216;
-    --panel: #161c23;
-    --panel-2: #10151b;
-    --text: #e6ecf3;
-    --muted: #93a0b0;
-    --line: #2a333f;
-    --line-strong: #3a4553;
-    --accent: #5b8dff;
-    --accent-text: #0b0f14;
-    --ok: #46c07a;
-    --warn: #e0a33a;
-    --bad: #f06a7a;
-    --idle: #6b7887;
+    --bg: #0e1216; --panel: #161c23; --panel-2: #10151b; --text: #e6ecf3;
+    --muted: #93a0b0; --line: #2a333f; --line-strong: #3a4553;
+    --accent: #5b8dff; --accent-text: #0b0f14; --ok: #46c07a;
+    --warn: #e0a33a; --bad: #f06a7a; --idle: #6b7887;
   }
 }
 
 * { box-sizing: border-box; }
-
-body {
-  margin: 0;
-  background: var(--bg);
-  color: var(--text);
-  font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-}
-
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
 .page { max-width: 680px; margin: 0 auto; padding: 32px 20px 64px; }
+.head h1 { font-size: 22px; margin: 0 0 4px; }
+.sub { color: var(--muted); font-size: 13px; margin: 0; }
 
-.head h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: -0.01em; }
-
-h2 { font-size: 15px; margin: 0 0 6px; letter-spacing: 0.01em; }
-
-.sub { color: var(--muted); font-size: 13px; margin: 0 0 4px; }
-
-.hint { color: var(--muted); font-size: 12.5px; margin: 6px 0 0; }
-
-code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12.5px;
-  background: var(--panel-2);
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  padding: 1px 5px;
-}
-
-.card {
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: 16px 18px 18px;
-  margin: 16px 0;
-}
-
-.row { margin-top: 16px; }
-.row:first-of-type { margin-top: 12px; }
-
-.lbl { display: block; font-weight: 600; font-size: 13px; margin-bottom: 6px; }
-.sub-lbl { display: block; color: var(--muted); font-size: 12px; margin: 8px 0 3px; }
-
-.in {
-  width: 100%;
-  background: var(--panel-2);
-  color: var(--text);
-  border: 1px solid var(--line-strong);
-  border-radius: 7px;
-  padding: 7px 9px;
-  font: inherit;
-  font-size: 13.5px;
-}
-.in:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.in-num { width: 130px; }
-
-.slider { width: 100%; max-width: 360px; accent-color: var(--accent); display: block; }
-
-output { font-variant-numeric: tabular-nums; color: var(--muted); font-weight: 400; }
-
-.check {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 10px 0 0;
-  font-size: 13.5px;
-  cursor: pointer;
-}
-.check input { accent-color: var(--accent); }
-.check.inline { display: inline-flex; margin-top: 8px; }
-.check input:disabled { cursor: not-allowed; }
-
-.btn {
-  background: var(--panel-2);
-  color: var(--text);
-  border: 1px solid var(--line-strong);
-  border-radius: 7px;
-  padding: 6px 13px;
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-}
-.btn:hover { border-color: var(--accent); }
-.btn-primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
-.btn-quiet { padding: 4px 10px; font-size: 12.5px; }
-
-.actions { display: flex; align-items: center; gap: 12px; margin-top: 16px; }
-.status { color: var(--muted); font-size: 12.5px; }
-.status[data-tone="ok"] { color: var(--ok); }
-.status[data-tone="bad"] { color: var(--bad); }
-
-.warn {
-  margin: 8px 0 0;
-  padding: 8px 10px;
-  border: 1px solid var(--warn);
-  border-radius: 7px;
-  color: var(--warn);
-  font-size: 12.5px;
-}
-
-/* health */
-.health { display: flex; align-items: center; gap: 9px; }
-.health-text { font-size: 13.5px; font-weight: 600; }
-.dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--idle);
-  flex: 0 0 auto;
-}
-.dot[data-state="ok"] { background: var(--ok); }
-.dot[data-state="warn"] { background: var(--warn); }
-.dot[data-state="bad"] { background: var(--bad); }
-
-/* install commands */
-.cmd {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 6px;
-}
-.cmd code {
-  flex: 1 1 auto;
-  padding: 6px 9px;
-  overflow-x: auto;
-  white-space: pre;
-}
-
-/* provider cards */
-.prov {
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: 11px 13px;
-  margin-top: 10px;
-  background: var(--panel-2);
-}
-.prov.is-active { border-color: var(--accent); }
-.pick { display: flex; align-items: center; gap: 9px; font-weight: 600; cursor: pointer; }
-.pick input { accent-color: var(--accent); }
-.fields { margin: 4px 0 2px 26px; }
-.keystate { font-variant-numeric: tabular-nums; }
-
-.hidden { display: none; }
+.fiq-settings-view { color: var(--text); }
+.fiq-settings-card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px 18px; margin: 16px 0; }
+.fiq-settings-heading { font-size: 15px; margin: 0 0 6px; }
+.fiq-settings-row { margin-top: 16px; }
+.fiq-settings-label { display: block; font-weight: 600; font-size: 13px; margin: 0 0 6px; }
+.fiq-settings-sub-label { display: block; color: var(--muted); font-size: 12px; margin: 8px 0 3px; }
+.fiq-settings-hint { color: var(--muted); font-size: 12.5px; margin: 6px 0 0; }
+.fiq-settings-input { width: 100%; background: var(--panel-2); color: var(--text); border: 1px solid var(--line-strong); border-radius: 7px; padding: 7px 9px; font: inherit; font-size: 13.5px; }
+.fiq-settings-input:focus-visible, .fiq-settings-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.fiq-settings-number { width: 130px; }
+.fiq-settings-slider { width: 100%; max-width: 360px; accent-color: var(--accent); display: block; }
+.fiq-settings-check { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; font-size: 13.5px; cursor: pointer; }
+.fiq-settings-inline { display: inline-flex; margin-top: 8px; }
+.fiq-settings-button { background: var(--panel-2); color: var(--text); border: 1px solid var(--line-strong); border-radius: 7px; padding: 6px 13px; font: inherit; font-size: 13px; cursor: pointer; }
+.fiq-settings-button:hover { border-color: var(--accent); }
+.fiq-settings-primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+.fiq-settings-quiet { padding: 4px 10px; font-size: 12.5px; }
+.fiq-settings-actions, .fiq-settings-health { display: flex; align-items: center; gap: 9px; margin-top: 16px; }
+.fiq-settings-health { margin-top: 0; }
+.fiq-settings-health-text { font-size: 13.5px; font-weight: 600; }
+.fiq-settings-status { color: var(--muted); font-size: 12.5px; }
+.fiq-settings-status[data-tone="ok"] { color: var(--ok); }
+.fiq-settings-status[data-tone="bad"] { color: var(--bad); }
+.fiq-settings-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--idle); flex: 0 0 auto; }
+.fiq-settings-dot[data-state="ok"] { background: var(--ok); }
+.fiq-settings-dot[data-state="warn"] { background: var(--warn); }
+.fiq-settings-dot[data-state="bad"] { background: var(--bad); }
+.fiq-settings-provider { border: 1px solid var(--line); border-radius: 10px; padding: 11px 13px; margin-top: 10px; background: var(--panel-2); }
+.fiq-settings-provider.fiq-settings-active { border-color: var(--accent); }
+.fiq-settings-pick { display: flex; align-items: center; gap: 9px; font-weight: 600; cursor: pointer; }
+.fiq-settings-fields { margin: 4px 0 2px 26px; }
+.fiq-settings-keystate { font-variant-numeric: tabular-nums; }
+.fiq-settings-command { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.fiq-settings-command code { flex: 1; overflow-x: auto; white-space: pre; background: var(--panel-2); border: 1px solid var(--line); border-radius: 5px; padding: 6px 9px; }
+.fiq-settings-warning, .fiq-settings-error { margin: 8px 0 0; padding: 8px 10px; border: 1px solid var(--warn); border-radius: 7px; color: var(--warn); font-size: 12.5px; }
+.fiq-settings-error { border-color: var(--bad); color: var(--bad); }
+.fiq-settings-permission { margin-top: 12px; padding: 10px; border: 1px solid var(--warn); border-radius: 7px; }
+.fiq-settings-permission .fiq-settings-button { margin-top: 8px; }
+.fiq-settings-hidden { display: none; }

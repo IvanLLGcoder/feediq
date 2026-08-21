@@ -1,5 +1,7 @@
 node_modules/
-dist/
+dist/*
+!dist/userscript/
+!dist/userscript/**
 data/
 *.zip
 *.log

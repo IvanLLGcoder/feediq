@@ -1,6 +1,6 @@
 // Builds the loadable extension trees under dist/<target>/ and zips them.
 //
-//   node tools/build.mjs --target=all|chrome|firefox [--no-zip] [--dev]
+//   node tools/build.mjs --target=all|chrome|firefox|userscript [--no-zip] [--dev]
 //                        [--main-world-fetch]
 //
 // Contract with the other streams (SPEC.md "Build, manifests, install, CI"):
@@ -34,6 +34,8 @@ const ICONS = path.join(ROOT, 'extension', 'icons');
 const DIST = path.join(ROOT, 'dist');
 
 const TARGETS = ['chrome', 'firefox'];
+const USERSCRIPT_DIR = path.join(DIST, 'userscript');
+const REPOSITORY_URL = 'https://github.com/IvanLLGcoder/feediq';
 
 /** esbuild browser targets per extension target. */
 const ESBUILD_TARGET = {
@@ -63,7 +65,8 @@ const ASSET_DIRS = ['content', 'options', 'popup'];
 
 /**
  * @param {string[]} argv raw process.argv.slice(2)
- * @returns {{targets: string[], zip: boolean, dev: boolean, mainWorldFetch: boolean}}
+ * @returns {{targets: string[], userscript: boolean, zip: boolean, dev: boolean,
+ *   mainWorldFetch: boolean}}
  */
 export function parseArgs(argv) {
   let target = 'all';
@@ -77,11 +80,47 @@ export function parseArgs(argv) {
     else if (arg === '--main-world-fetch') mainWorldFetch = true;
     else throw new Error(`unknown argument: ${arg}`);
   }
-  const targets = target === 'all' ? [...TARGETS] : [target];
+  const userscript = target === 'all' || target === 'userscript';
+  const targets = target === 'all' ? [...TARGETS] : target === 'userscript' ? [] : [target];
   for (const t of targets) {
-    if (!TARGETS.includes(t)) throw new Error(`unknown target: ${t} (use chrome, firefox or all)`);
+    if (!TARGETS.includes(t)) {
+      throw new Error(`unknown target: ${t} (use chrome, firefox, userscript or all)`);
+    }
   }
-  return { targets, zip, dev, mainWorldFetch };
+  return { targets, userscript, zip, dev, mainWorldFetch };
+}
+
+/**
+ * Build the exact userscript metadata block. Keeping this function pure makes
+ * version and grant consistency directly testable without parsing the bundle.
+ * @param {{version:string,description:string,author?:string}} pkg
+ * @returns {string}
+ */
+export function userscriptMetadata(pkg) {
+  const gm = 'GM';
+  return [
+    '// ==UserScript==',
+    '// @name FeedIQ',
+    `// @namespace ${REPOSITORY_URL}`,
+    `// @version ${pkg.version}`,
+    `// @description ${pkg.description}`,
+    `// @author ${pkg.author || 'Ivan LLGcoder'}`,
+    '// @license MIT',
+    `// @homepageURL ${REPOSITORY_URL}`,
+    `// @supportURL ${REPOSITORY_URL}/issues`,
+    '// @match https://www.youtube.com/*',
+    '// @run-at document-idle',
+    '// @inject-into content',
+    '// @noframes',
+    `// @grant ${gm}.xmlHttpRequest`,
+    `// @grant ${gm}.getValue`,
+    `// @grant ${gm}.setValue`,
+    `// @grant ${gm}.addStyle`,
+    `// @downloadURL ${REPOSITORY_URL.replace('github.com', 'raw.githubusercontent.com')}/main/dist/userscript/feediq.user.js`,
+    `// @updateURL ${REPOSITORY_URL.replace('github.com', 'raw.githubusercontent.com')}/main/dist/userscript/feediq.meta.js`,
+    '// ==/UserScript==',
+    '',
+  ].join('\n');
 }
 
 // ---------------------------------------------------------------------------
@@ -162,10 +201,15 @@ export function manifestPaths(manifest) {
  * @returns {Promise<{outDir: string, zipPath: string|null, version: string}>}
  */
 export async function buildTarget(target, opts) {
+  const pkg = readJSON(path.join(ROOT, 'package.json'));
   const base = readJSON(path.join(ROOT, 'extension', 'manifest.base.json'));
+  if (String(base.version) !== String(pkg.version)) {
+    throw new Error('extension/manifest.base.json version must match package.json');
+  }
   const overlay = readJSON(path.join(ROOT, 'extension', `manifest.${target}.json`));
   const manifest = deepMerge(base, overlay);
-  const version = String(manifest.version);
+  const version = String(pkg.version);
+  manifest.version = version;
   const outDir = path.join(DIST, target);
 
   const missing = Object.values(ENTRIES).filter((entry) => !existsSync(path.join(SRC, entry)));
@@ -226,6 +270,66 @@ export async function buildTarget(target, opts) {
     zipDirectory(outDir, zipPath);
   }
   return { outDir, zipPath, version };
+}
+
+/**
+ * Bundle the Safari userscript and emit its metadata-only update descriptor.
+ * The canonical content stylesheet is loaded through a virtual module so the
+ * extension targets continue to copy it instead of acquiring a JS CSS import.
+ * @param {{dev:boolean}} opts
+ * @returns {Promise<{outDir:string,userPath:string,metaPath:string,version:string}>}
+ */
+export async function buildUserscript(opts) {
+  const pkg = readJSON(path.join(ROOT, 'package.json'));
+  const metadata = userscriptMetadata(pkg);
+  const entry = path.join(SRC, 'userscript', 'main.js');
+  if (!existsSync(entry)) throw new Error('missing extension/src/userscript/main.js');
+
+  rmSync(USERSCRIPT_DIR, { recursive: true, force: true });
+  mkdirSync(USERSCRIPT_DIR, { recursive: true });
+  const userPath = path.join(USERSCRIPT_DIR, 'feediq.user.js');
+  const metaPath = path.join(USERSCRIPT_DIR, 'feediq.meta.js');
+  await esbuild.build({
+    entryPoints: [entry],
+    outfile: userPath,
+    bundle: true,
+    format: 'iife',
+    platform: 'browser',
+    target: ['safari15.4'],
+    minify: false,
+    sourcemap: opts.dev ? 'inline' : false,
+    legalComments: 'inline',
+    logLevel: 'warning',
+    banner: { js: metadata.trimEnd() },
+    loader: { '.css': 'text' },
+    define: {
+      FIQ_TARGET: JSON.stringify('userscript'),
+      'globalThis.FIQ_TARGET': JSON.stringify('userscript'),
+      FIQ_MAIN_WORLD_FETCH: 'false',
+      'globalThis.FIQ_MAIN_WORLD_FETCH': 'false',
+    },
+    plugins: [{
+      name: 'feediq-content-css-text',
+      setup(build) {
+        build.onResolve({ filter: /^fiq:content-css$/ }, () => ({
+          path: 'content-styles.css',
+          namespace: 'fiq-css',
+        }));
+        build.onLoad({ filter: /.*/, namespace: 'fiq-css' }, () => ({
+          contents: readFileSync(path.join(SRC, 'content', 'styles.css'), 'utf8'),
+          loader: 'text',
+        }));
+      },
+    }],
+  });
+  writeFileSync(metaPath, metadata);
+
+  const built = readFileSync(userPath, 'utf8');
+  if (!built.startsWith(metadata.trimEnd())) throw new Error('userscript metadata is not at byte zero');
+  if (built.split('// ==UserScript==').length !== 2) {
+    throw new Error('userscript metadata block was emitted more than once');
+  }
+  return { outDir: USERSCRIPT_DIR, userPath, metaPath, version: String(pkg.version) };
 }
 
 /**
@@ -392,6 +496,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         `built ${path.relative(ROOT, outDir)}` +
           (zipPath ? ` -> ${path.relative(ROOT, zipPath)} (${bytes} bytes)` : ''),
       );
+    }
+    if (opts.userscript) {
+      const { userPath, metaPath } = await buildUserscript(opts);
+      console.log(`built ${path.relative(ROOT, userPath)} + ${path.relative(ROOT, metaPath)}`);
     }
   } catch (error) {
     // Build failures are configuration problems, not crashes: one readable
