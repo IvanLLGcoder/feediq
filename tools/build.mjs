@@ -13,7 +13,6 @@
 // Output is never minified: AMO review (and human review) needs readable
 // sources, and the bundles are small enough that it does not matter.
 import * as esbuild from 'esbuild';
-import { spawnSync } from 'node:child_process';
 import {
   cpSync,
   existsSync,
@@ -396,14 +395,12 @@ function readJSON(file) {
  */
 export function zipDirectory(dir, zipPath) {
   rmSync(zipPath, { force: true });
-  const result = spawnSync('zip', ['-r', '-q', '-X', zipPath, '.'], {
-    cwd: dir,
-    stdio: 'inherit',
-    shell: false,
-  });
-  if (result.error?.code === 'ENOENT' || result.status !== 0) {
-    writeZip(dir, zipPath);
-  }
+  // Deliberately NOT the system `zip`: it stamps each entry with the current
+  // time, so two builds of the identical tree produce different bytes and the
+  // published checksums cannot be reproduced. RELEASING.md promises they can
+  // be, and Firefox review checks exactly this. The writer below zeroes the
+  // timestamps and walks the tree in a fixed order.
+  writeZip(dir, zipPath);
 }
 
 const CRC_TABLE = (() => {

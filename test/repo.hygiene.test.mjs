@@ -6,14 +6,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import {
+  mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
   BANNED_CLI_FLAGS, BANNED_HTML_SINKS, PERSONAL_PATH_RE, RETIRED_AXIS_NAMES,
 } from './helpers/banned.mjs';
-import { mainWorldFor,deepMerge, manifestPaths, parseArgs } from '../tools/build.mjs';
+import {
+  deepMerge, mainWorldFor, manifestPaths, parseArgs, zipDirectory,
+} from '../tools/build.mjs';
 import { DEFAULT_BRIDGE_PORT } from '../extension/src/shared/constants.js';
 import { PINNED_CHROME_ORIGIN } from '../bridge/lib/security.js';
 
@@ -315,4 +320,26 @@ test('the MAIN-world fallback is compiled into Firefox and not into Chrome', () 
   assert.equal(mainWorldFor('firefox', false), true);
   assert.equal(mainWorldFor('chrome', false), false);
   assert.equal(mainWorldFor('chrome', true), true);
+});
+
+test('two builds of the same tree produce byte-identical zips', () => {
+  // The published SHA256SUMS are only meaningful if anyone can reproduce them.
+  // The system `zip` stamps entries with the current time, which silently broke
+  // this once; the check is cheap enough to keep it from happening again.
+  const dir = mkdtempSync(path.join(tmpdir(), 'feediq-zip-'));
+  try {
+    mkdirSync(path.join(dir, 'src', 'nested'), { recursive: true });
+    writeFileSync(path.join(dir, 'src', 'a.txt'), 'alpha');
+    writeFileSync(path.join(dir, 'src', 'nested', 'b.txt'), 'beta'.repeat(200));
+
+    const first = path.join(dir, 'one.zip');
+    const second = path.join(dir, 'two.zip');
+    zipDirectory(path.join(dir, 'src'), first);
+    zipDirectory(path.join(dir, 'src'), second);
+
+    const hash = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
+    assert.equal(hash(first), hash(second));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
