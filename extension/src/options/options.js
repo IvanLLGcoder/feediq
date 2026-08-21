@@ -1,11 +1,12 @@
 // Options page. Never talks to the bridge directly: every call goes through the
-// background port via bridge-client, which is the only place allowed to fetch
+// background port via the installed runtime. Content/UI modules never fetch
 // 127.0.0.1 (SPEC invariant 5). API keys are write-only here — they are POSTed
 // to the bridge and never stored in extension storage (invariant 6).
 
-import { DEFAULT_PREFS, getPrefs, setPrefs } from '../shared/prefs.js';
-import { ERR, MSG, ROUTES } from '../shared/messages.js';
-import { bridgeGet, bridgePost } from '../shared/bridge-client.js';
+import { bridgeGet, bridgePost, copyText, getPrefs, setPrefs } from '../runtime/client-runtime.js';
+import { MSG } from '../shared/messages.js';
+import { DEFAULT_PREFS } from '../shared/pref-model.js';
+import { ERR, ROUTES } from '../shared/protocol.js';
 
 const api = globalThis.browser ?? chrome;
 
@@ -185,29 +186,6 @@ function renderProviderReady() {
     el.textContent = latestHealth.reason
       ? `Provider not ready: ${String(latestHealth.reason)}`
       : 'Provider not ready.';
-  }
-}
-
-// ------------------------------------------------------------------ clipboard
-
-async function copyText(text) {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch { /* fall through to the legacy path */ }
-  const area = document.createElement('textarea');
-  try {
-    area.value = text;
-    area.setAttribute('readonly', '');
-    area.style.position = 'fixed';
-    area.style.opacity = '0';
-    document.body.appendChild(area);
-    area.select();
-    return document.execCommand('copy');
-  } catch {
-    return false;
-  } finally {
-    area.remove();
   }
 }
 
@@ -475,6 +453,9 @@ async function init() {
   await loadSettings();
 }
 
-init().catch((error) => {
-  setHealth('bad', 'Options failed to initialise', String((error && error.message) || error));
-});
+/** Start the options surface after its platform runtime has been installed. */
+export function startOptions() {
+  init().catch((error) => {
+    setHealth('bad', 'Options failed to initialise', String((error && error.message) || error));
+  });
+}

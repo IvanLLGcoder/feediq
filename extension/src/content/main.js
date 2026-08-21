@@ -17,10 +17,10 @@
  *    a debounce would starve forever.
  */
 
-import { TIMEOUTS } from '../shared/constants.js';
-import { ERR, ROUTES } from '../shared/messages.js';
-import { bridgeErrorText, bridgePost, isPermanentBridgeError } from '../shared/bridge-client.js';
-import { DEFAULT_PREFS, getPrefs, onPrefsChanged } from '../shared/prefs.js';
+import { bridgePost, getPrefs, onPrefsChanged } from '../runtime/client-runtime.js';
+import { bridgeErrorText, isPermanentBridgeError } from '../shared/bridge-errors.js';
+import { DEFAULT_PREFS } from '../shared/pref-model.js';
+import { ERR, ROUTES, TIMEOUTS } from '../shared/protocol.js';
 import { fetchTranscript } from '../yt/transcript.js';
 import * as chips from './chips.js';
 import * as scanner from './scanner.js';
@@ -835,11 +835,17 @@ function start() {
   });
 }
 
-if (claimLock()) {
+/**
+ * Start the content surface after its platform runtime has been installed.
+ * @returns {boolean} whether this instance acquired the page lock
+ */
+export function startContent() {
+  if (!claimLock()) return false;
   // The Shorts-hiding attribute is applied from the DEFAULT in this first
   // synchronous tick (storage.local cannot be read synchronously) and corrected
   // as soon as the stored prefs resolve — otherwise Shorts flash in before we
   // can hide them. Only the instance holding the lock touches it.
   if (DEFAULT_PREFS.hideShorts) docEl.setAttribute('data-fiq-hide-shorts', '1');
   start();
+  return true;
 }

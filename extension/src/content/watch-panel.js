@@ -16,9 +16,8 @@
  * watch page and the feed chips can never disagree.
  */
 
-import { TIMEOUTS } from '../shared/constants.js';
-import { ERR, ROUTES } from '../shared/messages.js';
-import { bridgeGet, bridgePost } from '../shared/bridge-client.js';
+import { bridgeGet, bridgePost } from '../runtime/client-runtime.js';
+import { ERR, ROUTES, TIMEOUTS } from '../shared/protocol.js';
 import {
   AXES, CAPS, cleanText, clampScore, hasUserScores, modelComposite, overlayComposite, round1,
 } from './chips.js';

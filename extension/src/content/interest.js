@@ -8,9 +8,8 @@
  * means one fewer hint, never a broken page.
  */
 
-import { ROUTES } from '../shared/messages.js';
-import { TIMEOUTS } from '../shared/constants.js';
-import { bridgePost } from '../shared/bridge-client.js';
+import { bridgePost } from '../runtime/client-runtime.js';
+import { ROUTES, TIMEOUTS } from '../shared/protocol.js';
 import { TILE_SELECTOR, cleanText, CAPS } from './chips.js';
 
 /** Localized "watch later" labels. */

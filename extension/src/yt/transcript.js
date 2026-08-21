@@ -10,21 +10,10 @@
  * slot (≥2 s apart across all tabs) from the background.
  */
 
-import { MSG } from '../shared/messages.js';
+import { capabilities, youtubeRequest } from '../runtime/client-runtime.js';
 import { getContext, invalidateContext } from './context.js';
 
-/** Resolved lazily so tests can install a stubbed runtime after import. */
-const api = () => globalThis.browser ?? globalThis.chrome;
-
-/**
- * Internal (non-MSG) channel for the Firefox MAIN-world fetch fallback.
- * Kept out of MSG because that enum is pinned by SPEC; the background imports
- * this constant so the two sides cannot drift.
- */
-export const MAIN_WORLD_FETCH_MSG = 'feediq:main-world-fetch';
-
 const PANEL_ID = 'PAmodern_transcript_view';
-const YT_MIN_SPACING_MS = 2000;
 const VIDEO_ID_RE = /^[\w-]{11}$/;
 
 /** Thrown for every "no transcript for this video" outcome. */
@@ -36,63 +25,6 @@ export class TranscriptUnavailable extends Error {
     if (info.cause !== undefined) this.cause = info.cause;
     if (info.status !== undefined) /** @type {number|undefined} */ (this.status = info.status);
   }
-}
-
-/**
- * Build-flag gate for the MAIN-world fetch fallback (off by default).
- * Written so it is safe both when the bundler `define`s the bare identifier
- * and when nothing defines it at all.
- *
- * Exported so the BACKGROUND gates its handler on the same constant: the
- * escape hatch injects an arbitrary authenticated request into the page's own
- * JS context, so the flag must switch off the capability, not merely its
- * caller. With esbuild's `define` this folds to a constant and the handler is
- * dead-code-eliminated in default builds.
- * @returns {boolean}
- */
-export function mainWorldEnabled() {
-  // eslint-disable-next-line no-undef
-  if (typeof FIQ_MAIN_WORLD_FETCH !== 'undefined') return !!FIQ_MAIN_WORLD_FETCH;
-  return globalThis.FIQ_MAIN_WORLD_FETCH === true;
-}
-
-/** @param {number} ms */
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-// ---------------------------------------------------------------- yt slot ---
-
-let ytChain = Promise.resolve();
-let lastLocalYtCallAt = 0;
-
-/**
- * Per-tab fallback spacing, used only when the background grant is
- * unreachable (service worker restarting). Degrades the global guarantee to a
- * per-tab one instead of letting calls fan out against YouTube.
- * @returns {Promise<void>}
- */
-function localSlot() {
-  const run = ytChain.then(async () => {
-    const wait = lastLocalYtCallAt + YT_MIN_SPACING_MS - Date.now();
-    if (wait > 0) await sleep(wait);
-    lastLocalYtCallAt = Date.now();
-  });
-  ytChain = run.then(() => {}, () => {});
-  return run;
-}
-
-/**
- * Await a global YouTube call slot from the background (Invariant 1).
- * @returns {Promise<void>}
- */
-export async function awaitYtSlot() {
-  const runtime = api()?.runtime;
-  for (let attempt = 0; runtime && attempt < 2; attempt++) {
-    try {
-      const res = await runtime.sendMessage({ type: MSG.YT_SLOT });
-      if (res && res.ok) return;
-    } catch { /* no receiver: worker asleep or extension reloading */ }
-  }
-  await localSlot();
 }
 
 // ------------------------------------------------------------------ auth ---
@@ -211,40 +143,6 @@ function findLanguage(json) {
   return found;
 }
 
-// --------------------------------------------------------------- transport ---
-
-/**
- * The ONE raw network call. Isolated so the MAIN-world swap is a single line
- * and so the return shape is structured-cloneable across the two transports.
- * @param {string} url
- * @param {{method:string, headers:Record<string,string>, body:string}} init
- * @param {boolean} viaMainWorld
- * @returns {Promise<{ok:boolean, status:number, text:string}>}
- */
-async function rawFetch(url, init, viaMainWorld) {
-  if (viaMainWorld) return mainWorldFetch(url, init);
-  // Chrome content scripts do NOT send cookies by default, even same-origin.
-  const res = await fetch(url, { ...init, credentials: 'include' });
-  return { ok: res.ok, status: res.status, text: await res.text() };
-}
-
-/**
- * Firefox fallback: the background injects a MAIN-world helper via
- * scripting.executeScript({world:'MAIN'}) and returns its result.
- * @param {string} url
- * @param {{method:string, headers:Record<string,string>, body:string}} init
- * @returns {Promise<{ok:boolean, status:number, text:string}>}
- */
-async function mainWorldFetch(url, init) {
-  const runtime = api()?.runtime;
-  if (!runtime) throw new TranscriptUnavailable('no runtime for main-world fetch');
-  const res = await runtime.sendMessage({ type: MAIN_WORLD_FETCH_MSG, url, init });
-  if (!res || !res.ok || !res.response) {
-    throw new TranscriptUnavailable(`main-world fetch failed: ${(res && res.error) || 'no response'}`);
-  }
-  return res.response;
-}
-
 /**
  * @param {string} videoId
  * @returns {{url:string, headers:Record<string,string>, body:string, origin:string}}
@@ -272,8 +170,18 @@ function buildRequest(videoId) {
  */
 async function postPanel(req, variant, viaMainWorld) {
   const headers = { ...req.headers, ...(await authHeaders(variant, req.origin)) };
-  await awaitYtSlot();
-  return rawFetch(req.url, { method: 'POST', headers, body: req.body }, viaMainWorld);
+  try {
+    return await youtubeRequest(
+      req.url,
+      { method: 'POST', headers, body: req.body },
+      { mainWorld: viaMainWorld && capabilities.mainWorldFetch },
+    );
+  } catch (error) {
+    if (error && error.code === 'MAIN_WORLD_FETCH') {
+      throw new TranscriptUnavailable(String(error.message || error));
+    }
+    throw error;
+  }
 }
 
 /**
@@ -293,7 +201,7 @@ async function fetchPanel(videoId) {
   if (res.status === 401 || res.status === 403) {
     // A 401 that survives the dual retry means the cached context is stale.
     invalidateContext();
-    if (mainWorldEnabled()) {
+    if (capabilities.mainWorldFetch) {
       req = buildRequest(videoId);
       res = await postPanel(req, authVariant, true);
     }

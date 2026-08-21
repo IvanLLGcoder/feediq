@@ -234,7 +234,7 @@ test('the bridge allowlists exactly the id the shipped Chrome manifest key produ
 test('every path a manifest references exists as a source or a generated asset', () => {
   const base = readJson('extension', 'manifest.base.json');
   const built = {
-    'content/main.js': ['extension', 'src', 'content', 'main.js'],
+    'content/main.js': ['extension', 'src', 'entries', 'extension-content.js'],
     'content/styles.css': ['extension', 'src', 'content', 'styles.css'],
     'background/main.js': ['extension', 'src', 'background', 'main.js'],
     'options/options.html': ['extension', 'src', 'options', 'options.html'],

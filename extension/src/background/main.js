@@ -12,14 +12,13 @@
  * re-attaches them (re-entrant: registration is idempotent).
  */
 
-import { DEFAULT_BRIDGE_PORT, TIMEOUTS } from '../shared/constants.js';
-import { ERR, MSG, PORT_NAME, ROUTES } from '../shared/messages.js';
-import { MAIN_WORLD_FETCH_MSG, mainWorldEnabled } from '../yt/transcript.js';
+import { MAIN_WORLD_FETCH_MSG, mainWorldEnabled } from '../runtime/extension-runtime.js';
+import { DEFAULT_BRIDGE_PORT } from '../shared/constants.js';
+import { MSG, PORT_NAME } from '../shared/messages.js';
+import { ERR, ROUTES, TIMEOUTS, isRoutePath } from '../shared/protocol.js';
 
 /** Resolved lazily so tests can install a stubbed runtime after import. */
 const api = () => globalThis.browser ?? globalThis.chrome;
-
-const ROUTE_PATHS = new Set(Object.values(ROUTES));
 
 /** Routes a content script may use. SETTINGS/HEALTH are extension-page only. */
 const CONTENT_ROUTES = new Set([
@@ -87,7 +86,7 @@ function checkRoute(route, sender) {
   // validated value is what builds the URL, so there is nothing left for a
   // query string or a fragment to smuggle past the check.
   const path = raw;
-  if (!ROUTE_PATHS.has(path)) return { ok: false, error: `route not allowed: ${raw}` };
+  if (!isRoutePath(path)) return { ok: false, error: `route not allowed: ${raw}` };
 
   // The options page runs inside a real tab (options_ui.open_in_tab), so
   // tab presence cannot be the discriminator. The sender URL is: the browser

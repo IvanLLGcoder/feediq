@@ -5,6 +5,7 @@
  * the user pastes. The toast always states exactly what was copied.
  */
 
+import { copyText } from '../runtime/client-runtime.js';
 import { showToast } from './toast.js';
 import { cleanText, CAPS } from './chips.js';
 
@@ -60,34 +61,6 @@ export function buildClaudeMessage(videoId, title, channel, transcript) {
       : '(No transcript was available for this video.)',
   ].filter((line) => line !== null).join('\n');
   return transcript ? `${head}\n\n--- TRANSCRIPT ---\n${transcript}` : head;
-}
-
-/**
- * Copy text to the clipboard: async clipboard API first, hidden textarea as a
- * fallback. The textarea is always removed, even if the copy throws.
- * @param {string} text
- * @returns {Promise<boolean>}
- */
-export async function copyText(text) {
-  try {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch { /* fall through to the execCommand path */ }
-  const ta = document.createElement('textarea');
-  try {
-    ta.value = text;
-    ta.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0';
-    document.body.appendChild(ta);
-    ta.focus();
-    ta.select();
-    return document.execCommand('copy');
-  } catch {
-    return false;
-  } finally {
-    ta.remove();
-  }
 }
 
 /**

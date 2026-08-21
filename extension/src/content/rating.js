@@ -1,9 +1,8 @@
 /* Rating UI: the four 1-10 axis rows (shared by the feed popover and the watch
  * panel), the optional comment box, and the POST /rate call. */
 
-import { ROUTES } from '../shared/messages.js';
-import { TIMEOUTS } from '../shared/constants.js';
-import { bridgePost } from '../shared/bridge-client.js';
+import { bridgePost } from '../runtime/client-runtime.js';
+import { ROUTES, TIMEOUTS } from '../shared/protocol.js';
 import { AXES, cleanText, CAPS } from './chips.js';
 import { hideTip, placeNear, setTipSuppressed } from './tooltip.js';
 

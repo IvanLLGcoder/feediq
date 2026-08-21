@@ -2,9 +2,11 @@
 // options link. Like the options page it reaches the bridge only through the
 // background port (SPEC invariant 5).
 
-import { getPrefs, onPrefsChanged, setPrefs } from '../shared/prefs.js';
-import { ERR, MSG, ROUTES } from '../shared/messages.js';
-import { bridgeGet } from '../shared/bridge-client.js';
+import {
+  bridgeGet, getPrefs, onPrefsChanged, openSettings, setPrefs,
+} from '../runtime/client-runtime.js';
+import { MSG } from '../shared/messages.js';
+import { ERR, ROUTES } from '../shared/protocol.js';
 
 const api = globalThis.browser ?? chrome;
 
@@ -68,8 +70,7 @@ async function init() {
   });
 
   $('open-options').addEventListener('click', () => {
-    if (typeof api.runtime.openOptionsPage === 'function') api.runtime.openOptionsPage();
-    else window.open(api.runtime.getURL('options/options.html'), '_blank');
+    openSettings();
     window.close();
   });
 
@@ -79,4 +80,7 @@ async function init() {
   await refreshHealth();
 }
 
-init().catch((error) => setStatus('bad', 'Popup failed', String((error && error.message) || error)));
+/** Start the popup surface after its platform runtime has been installed. */
+export function startPopup() {
+  init().catch((error) => setStatus('bad', 'Popup failed', String((error && error.message) || error)));
+}

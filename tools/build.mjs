@@ -43,13 +43,13 @@ const ESBUILD_TARGET = {
   firefox: ['firefox128'],
 };
 
-/** Entry points, relative to extension/src; output mirrors these paths. */
-const ENTRIES = [
-  'content/main.js',
-  'background/main.js',
-  'options/options.js',
-  'popup/popup.js',
-];
+/** Source entry points keyed by their pinned package output path (without .js). */
+const ENTRIES = {
+  'content/main': 'entries/extension-content.js',
+  'background/main': 'background/main.js',
+  'options/options': 'entries/extension-options.js',
+  'popup/popup': 'entries/extension-popup.js',
+};
 
 /**
  * Directories whose NON-.js files are copied verbatim into the build.
@@ -168,7 +168,7 @@ export async function buildTarget(target, opts) {
   const version = String(manifest.version);
   const outDir = path.join(DIST, target);
 
-  const missing = ENTRIES.filter((e) => !existsSync(path.join(SRC, e)));
+  const missing = Object.values(ENTRIES).filter((entry) => !existsSync(path.join(SRC, entry)));
   if (missing.length) {
     throw new Error(
       `missing entry point(s) under extension/src: ${missing.join(', ')}\n` +
@@ -180,7 +180,8 @@ export async function buildTarget(target, opts) {
   mkdirSync(outDir, { recursive: true });
 
   await esbuild.build({
-    entryPoints: ENTRIES.map((e) => path.join(SRC, e)),
+    entryPoints: Object.fromEntries(Object.entries(ENTRIES)
+      .map(([output, entry]) => [output, path.join(SRC, entry)])),
     outbase: SRC,
     outdir: outDir,
     bundle: true,

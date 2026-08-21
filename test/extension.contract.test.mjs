@@ -1,4 +1,4 @@
-// Contract tests: the REAL bridge-client talks to the REAL background handlers
+// Contract tests: the REAL extension runtime talks to the REAL background handlers
 // through a stubbed runtime, and the background talks to a REAL bridge.
 //
 // This is the seam where three streams meet, so nothing is mocked out except
@@ -13,12 +13,15 @@ import assert from 'node:assert/strict';
 import { TRANSCRIPT, createBridge } from './helpers/harness.mjs';
 import { CONTENT_SENDER, OPTIONS_SENDER, installFakeRuntime } from './helpers/fake-runtime.mjs';
 
-const { ERR, MSG, PORT_NAME, ROUTES } = await import('../extension/src/shared/messages.js');
-const { DEFAULT_BRIDGE_PORT, TIMEOUTS } = await import('../extension/src/shared/constants.js');
+const { MSG, PORT_NAME } = await import('../extension/src/shared/messages.js');
+const { ERR, ROUTES, TIMEOUTS } = await import('../extension/src/shared/protocol.js');
+const { DEFAULT_BRIDGE_PORT } = await import('../extension/src/shared/constants.js');
 
 const runtime = installFakeRuntime({ sender: OPTIONS_SENDER });
+const extension = await import('../extension/src/runtime/extension-runtime.js');
+const client = await import('../extension/src/runtime/client-runtime.js');
+client.installClientRuntime(extension.extensionRuntime);
 const background = await import('../extension/src/background/main.js');
-const client = await import('../extension/src/shared/bridge-client.js');
 assert.equal(background.registerListeners(), true);
 
 /**
@@ -36,7 +39,7 @@ async function withWiring(options, fn) {
   try {
     await fn({ bridge });
   } finally {
-    client.disconnectBridge();
+    extension.disconnectBridge();
     runtime.setSender(OPTIONS_SENDER);
     await bridge.close();
   }
@@ -148,11 +151,9 @@ test('a route with anything appended is not an enum member', async () => {
 test('the MAIN-world fetch escape hatch is off in a default build', async () => {
   // The flag gates the CAPABILITY, not just the caller: an isolated-world bug
   // must not be able to run an authenticated fetch inside the page's own world.
-  const { MAIN_WORLD_FETCH_MSG, mainWorldEnabled } =
-    await import('../extension/src/yt/transcript.js');
-  assert.equal(mainWorldEnabled(), false, 'the default build must not enable it');
+  assert.equal(extension.mainWorldEnabled(), false, 'the default build must not enable it');
   const reply = await background.handleMessage(
-    { type: MAIN_WORLD_FETCH_MSG, url: 'https://www.youtube.com/youtubei/v1/get_panel' },
+    { type: extension.MAIN_WORLD_FETCH_MSG, url: 'https://www.youtube.com/youtubei/v1/get_panel' },
     CONTENT_SENDER,
   );
   assert.deepEqual(reply, { ok: false, error: 'main-world fetch disabled' });
@@ -219,7 +220,7 @@ test('an unreachable bridge surfaces as ERR.UNREACHABLE', async () => {
 test('a port disconnect mid-request surfaces as ERR.INTERRUPTED', async () => {
   await withWiring({}, async () => {
     const pending = client.bridgePost(ROUTES.GRADES, { ids: [] });
-    client.disconnectBridge();
+    extension.disconnectBridge();
     await assert.rejects(() => pending, (error) => {
       assert.equal(error.code, ERR.INTERRUPTED);
       return true;
@@ -242,6 +243,35 @@ test('one-shot messages answer through sendResponse, never a returned promise', 
     const reply = await globalThis.chrome.runtime.sendMessage({ type: MSG.BG_PING });
     assert.deepEqual(reply, { ok: true });
   });
+});
+
+test('extension youtubeRequest gets a slot and keeps page-origin credentials', async () => {
+  const originalSendMessage = runtime.api.runtime.sendMessage;
+  const originalFetch = globalThis.fetch;
+  const sent = [];
+  const fetched = [];
+  runtime.api.runtime.sendMessage = (message) => {
+    sent.push(message);
+    return originalSendMessage(message);
+  };
+  globalThis.fetch = async (url, init) => {
+    fetched.push([url, init]);
+    return { ok: true, status: 200, text: async () => '{"ok":true}' };
+  };
+  await runtime.api.storage.local.set({ lastYtCallAt: 0 });
+  try {
+    const response = await client.youtubeRequest(
+      'https://www.youtube.com/youtubei/v1/get_panel',
+      { method: 'POST', headers: {}, body: '{}' },
+    );
+    assert.deepEqual(response, { ok: true, status: 200, text: '{"ok":true}' });
+    assert.deepEqual(sent, [{ type: MSG.YT_SLOT }]);
+    assert.equal(fetched.length, 1);
+    assert.equal(fetched[0][1].credentials, 'include');
+  } finally {
+    runtime.api.runtime.sendMessage = originalSendMessage;
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test('YT slot grants are serialized at least two seconds apart and persisted', async () => {
