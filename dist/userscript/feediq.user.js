@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name FeedIQ
 // @namespace https://github.com/IvanLLGcoder/feediq
-// @version 0.2.0
+// @version 0.2.1
 // @description An intelligence layer for your YouTube feed — every video graded before you click.
 // @author Ivan LLGcoder
 // @license MIT
@@ -3925,6 +3925,13 @@ ${transcript}` : head;
     };
   }
 
+  // extension/src/userscript/gear.js
+  function syncGearVisibility(gear) {
+    const hidden = !onFeedPage();
+    if (gear.hidden !== hidden) gear.hidden = hidden;
+    return !hidden;
+  }
+
   // extension/src/userscript/modal.js
   var FOCUSABLE_SELECTOR = 'button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])';
   function modalFocusables(dialog) {
@@ -4067,10 +4074,12 @@ ${transcript}` : head;
     });
     const remount = () => {
       if (!host.isConnected && document.body) document.body.appendChild(host);
+      syncGearVisibility(gear);
     };
     remount();
     const observer = new MutationObserver(remount);
     observer.observe(document.documentElement, { childList: true, subtree: true });
+    window.addEventListener("yt-navigate-finish", () => syncGearVisibility(gear));
     setUserscriptSurface({
       openSettings: open,
       reportError(message) {

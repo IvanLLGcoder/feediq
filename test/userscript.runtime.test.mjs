@@ -43,6 +43,7 @@ const runtime = await import('../extension/src/runtime/userscript-runtime.js');
 const { ERR, ROUTES, TIMEOUTS } = await import('../extension/src/shared/protocol.js');
 const { restoreModalFocus, trapModalTab } = await import('../extension/src/userscript/modal.js');
 const { runUserscriptStartup } = await import('../extension/src/userscript/startup.js');
+const { syncGearVisibility } = await import('../extension/src/userscript/gear.js');
 
 test('userscript bridge transport validates routes before storage or I/O', async () => {
   let calls = 0;
@@ -196,6 +197,27 @@ test('userscript modal traps Tab and restores the element that opened it', () =>
   opener.isConnected = false;
   assert.equal(restoreModalFocus(opener, gear), gear);
   assert.deepEqual(focused.slice(-2), ['opener', 'gear']);
+});
+
+test('the userscript settings gear is shown on feed pages only', () => {
+  const gear = { hidden: false };
+  const at = (pathname) => { globalThis.location = { pathname }; };
+  try {
+    at('/watch');
+    assert.equal(syncGearVisibility(gear), false);
+    assert.equal(gear.hidden, true);
+    at('/');
+    assert.equal(syncGearVisibility(gear), true);
+    assert.equal(gear.hidden, false);
+    at('/feed/subscriptions');
+    assert.equal(syncGearVisibility(gear), true);
+    assert.equal(gear.hidden, false);
+    at('/shorts/abc123');
+    assert.equal(syncGearVisibility(gear), false);
+    assert.equal(gear.hidden, true);
+  } finally {
+    delete globalThis.location;
+  }
 });
 
 test('a rejected manager stylesheet stops startup and becomes a visible failure', async () => {

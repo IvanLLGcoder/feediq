@@ -12,6 +12,7 @@ import {
 } from '../runtime/userscript-runtime.js';
 import { createSettingsController } from '../settings/controller.js';
 import { createSettingsView } from '../settings/view.js';
+import { syncGearVisibility } from './gear.js';
 import { restoreModalFocus, trapModalTab } from './modal.js';
 import { runUserscriptStartup } from './startup.js';
 
@@ -109,10 +110,14 @@ function mountUserscriptSurface() {
 
   const remount = () => {
     if (!host.isConnected && document.body) document.body.appendChild(host);
+    // Re-checked on every mutation: YouTube's SPA navigations do not always
+    // fire yt-navigate-finish, and the DOM always changes when the page does.
+    syncGearVisibility(gear);
   };
   remount();
   const observer = new MutationObserver(remount);
   observer.observe(document.documentElement, { childList: true, subtree: true });
+  window.addEventListener('yt-navigate-finish', () => syncGearVisibility(gear));
 
   setUserscriptSurface({
     openSettings: open,

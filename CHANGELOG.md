@@ -10,6 +10,15 @@ what **leaves your machine**, changes the **bridge API**, requires a
 
 ## Unreleased
 
+## 0.2.1 — 2026-08-24
+
+### Changed
+
+- **Safari userscript:** the settings gear now appears on the home and
+  `/feed/*` pages only. On a watch page — and so in full-screen playback — it
+  no longer sits over the player. Settings stay reachable from a chip's error
+  action and the bridge-offline notice.
+
 ## 0.2.0 — 2026-08-21
 
 ### Added

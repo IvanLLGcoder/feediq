@@ -1,11 +1,13 @@
 {
   "name": "feediq",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "An intelligence layer for your YouTube feed — every video graded before you click.",
   "author": "Ivan LLGcoder",
   "type": "module",
   "license": "MIT",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "build": "node tools/build.mjs --target=all",
     "build:chrome": "node tools/build.mjs --target=chrome",
