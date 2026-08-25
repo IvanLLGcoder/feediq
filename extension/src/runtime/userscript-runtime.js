@@ -53,9 +53,35 @@ export function setUserscriptSurface(handlers) {
   surface = handlers && typeof handlers === 'object' ? handlers : {};
 }
 
-/** Inject already-built CSS through the userscript manager. @param {string} css */
+/**
+ * Inject already-built CSS at AUTHOR origin.
+ *
+ * Safari's Userscripts app applies `GM.addStyle` as a user stylesheet, and a
+ * user-origin rule loses to any author rule that touches the same property —
+ * YouTube's global reset (`div, span, … { background: transparent; border: 0 }`)
+ * therefore blanked every chip, tooltip and popover and stripped every border
+ * and shadow, whatever the selector's specificity. A real <style> element is
+ * author origin, like the CSS the extension manifests inject. `GM.addStyle`
+ * stays as the fallback for a page that refuses the element (no `.sheet`
+ * after insertion) or a manager without a document.
+ * @param {string} css
+ * @returns {Promise<unknown>}
+ */
 export function addUserscriptStyle(css) {
-  return gm().addStyle(css);
+  const doc = globalThis.document;
+  const parent = doc && (doc.head || doc.documentElement);
+  if (parent && typeof doc.createElement === 'function') {
+    let style = null;
+    try {
+      style = doc.createElement('style');
+      style.setAttribute('data-fiq-userscript-style', '1');
+      style.textContent = css;
+      parent.appendChild(style);
+      if (style.sheet) return Promise.resolve(style);
+    } catch { /* fall through to the manager */ }
+    try { style?.remove(); } catch { /* already detached */ }
+  }
+  return Promise.resolve(gm().addStyle(css));
 }
 
 /** @param {string} route @returns {number} */

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name FeedIQ
 // @namespace https://github.com/IvanLLGcoder/feediq
-// @version 0.2.1
+// @version 0.2.2
 // @description An intelligence layer for your YouTube feed — every video graded before you click.
 // @author Ivan LLGcoder
 // @license MIT
@@ -2990,7 +2990,24 @@ ${transcript}` : head;
     surface = handlers && typeof handlers === "object" ? handlers : {};
   }
   function addUserscriptStyle(css) {
-    return gm().addStyle(css);
+    const doc = globalThis.document;
+    const parent = doc && (doc.head || doc.documentElement);
+    if (parent && typeof doc.createElement === "function") {
+      let style = null;
+      try {
+        style = doc.createElement("style");
+        style.setAttribute("data-fiq-userscript-style", "1");
+        style.textContent = css;
+        parent.appendChild(style);
+        if (style.sheet) return Promise.resolve(style);
+      } catch {
+      }
+      try {
+        style?.remove();
+      } catch {
+      }
+    }
+    return Promise.resolve(gm().addStyle(css));
   }
   function timeoutFor(route) {
     return TIMEOUTS[routePath(route).slice(1)] ?? TIMEOUTS.health;

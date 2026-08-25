@@ -14,7 +14,7 @@ test('package version matches the base manifest, userscript metadata and latest 
   const heading = [...changelog.matchAll(/^## (?!Unreleased\b)(\d+\.\d+\.\d+)(?:\s+\u2014\s+\d{4}-\d{2}-\d{2})?\s*$/gm)][0]?.[1];
   const metadata = userscriptMetadata(pkg);
   const metadataVersion = metadata.match(/^\/\/ @version (\S+)$/m)?.[1];
-  assert.equal(pkg.version, '0.2.1');
+  assert.equal(pkg.version, '0.2.2');
   assert.equal(manifest.version, pkg.version);
   assert.equal(metadataVersion, pkg.version);
   assert.equal(heading, pkg.version);

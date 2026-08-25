@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name FeedIQ
 // @namespace https://github.com/IvanLLGcoder/feediq
-// @version 0.2.1
+// @version 0.2.2
 // @description An intelligence layer for your YouTube feed — every video graded before you click.
 // @author Ivan LLGcoder
 // @license MIT

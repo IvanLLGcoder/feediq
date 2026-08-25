@@ -43,6 +43,7 @@ const runtime = await import('../extension/src/runtime/userscript-runtime.js');
 const { ERR, ROUTES, TIMEOUTS } = await import('../extension/src/shared/protocol.js');
 const { restoreModalFocus, trapModalTab } = await import('../extension/src/userscript/modal.js');
 const { runUserscriptStartup } = await import('../extension/src/userscript/startup.js');
+const { addUserscriptStyle } = runtime;
 const { syncGearVisibility } = await import('../extension/src/userscript/gear.js');
 
 test('userscript bridge transport validates routes before storage or I/O', async () => {
@@ -217,6 +218,48 @@ test('the userscript settings gear is shown on feed pages only', () => {
     assert.equal(gear.hidden, true);
   } finally {
     delete globalThis.location;
+  }
+});
+
+test('userscript CSS is injected as an author-origin <style>, GM.addStyle only as fallback', async () => {
+  // Safari's Userscripts app applies GM.addStyle at user-stylesheet origin,
+  // where YouTube's own `div, span, … { background: transparent }` reset wins
+  // over every FeedIQ rule. A real <style> element is author origin.
+  const managerCalls = [];
+  const original = globalThis.GM.addStyle;
+  globalThis.GM.addStyle = (css) => { managerCalls.push(css); };
+  const makeDocument = ({ blocked = false } = {}) => {
+    const head = { children: [], appendChild(el) { this.children.push(el); if (!blocked) el.sheet = {}; el.isConnected = true; } };
+    return {
+      head,
+      createElement: (tag) => ({ tagName: tag.toUpperCase(), textContent: '', sheet: null, isConnected: false, attrs: {},
+        setAttribute(name, value) { this.attrs[name] = value; },
+        remove() { head.children = head.children.filter((c) => c !== this); this.isConnected = false; } }),
+    };
+  };
+  try {
+    globalThis.document = makeDocument();
+    await addUserscriptStyle('.fiq-chip{background:red}');
+    assert.equal(globalThis.document.head.children.length, 1);
+    const style = globalThis.document.head.children[0];
+    assert.equal(style.tagName, 'STYLE');
+    assert.equal(style.textContent, '.fiq-chip{background:red}');
+    assert.equal(style.attrs['data-fiq-userscript-style'], '1');
+    assert.deepEqual(managerCalls, []);
+
+    // A stylesheet the page refuses (no .sheet after insertion) falls back.
+    globalThis.document = makeDocument({ blocked: true });
+    await addUserscriptStyle('.fiq-tip{color:blue}');
+    assert.equal(globalThis.document.head.children.length, 0);
+    assert.deepEqual(managerCalls, ['.fiq-tip{color:blue}']);
+
+    // No document at all (harness) → manager only.
+    delete globalThis.document;
+    await addUserscriptStyle('.x{}');
+    assert.deepEqual(managerCalls, ['.fiq-tip{color:blue}', '.x{}']);
+  } finally {
+    delete globalThis.document;
+    globalThis.GM.addStyle = original;
   }
 });
 

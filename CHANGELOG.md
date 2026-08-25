@@ -10,6 +10,17 @@ what **leaves your machine**, changes the **bridge API**, requires a
 
 ## Unreleased
 
+## 0.2.2 — 2026-08-25
+
+### Fixed
+
+- **Safari userscript:** chips, tooltips, popovers and the settings modal
+  rendered transparent and borderless. The Userscripts app applies
+  `GM.addStyle` as a *user* stylesheet, which YouTube's global element reset
+  overrides at author origin. The userscript now injects its CSS as a real
+  `<style>` element (author origin, like the extension builds) and falls back
+  to `GM.addStyle` only when the page refuses the element.
+
 ## 0.2.1 — 2026-08-24
 
 ### Changed
