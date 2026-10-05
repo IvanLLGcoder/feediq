@@ -65,7 +65,7 @@ jobs:
           sha256sum *.zip userscript/feediq.user.js userscript/feediq.meta.js > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             dist/*.zip
