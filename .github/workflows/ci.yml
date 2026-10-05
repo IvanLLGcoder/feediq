@@ -16,7 +16,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # The hygiene scans run BEFORE `npm ci` on purpose: a leaked key or an
       # absolute personal path must fail the job without any third-party
